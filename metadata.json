@@ -1,0 +1,6 @@
+{
+  "name": "SidelineOS Storage S3",
+  "description": "S3-, Cloudflare R2-, MinIO- und Garage-Multi-Node-Storage System-Plugin für SidelineOS-Core (SDK v2.0) mit Club-Quotas, Verbrauchsabgleich und Cleanup-Queue.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,11 +1,53 @@
-<div align="center">
+# SidelineOS-storage-s3
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Eigenständiges System-Plugin (`storage-s3`) für **SidelineOS-Core `>= 0.2.0`** (`@sidelineos/plugin-sdk` `2.0`).
 
-  <h1>Built with AI Studio</h2>
+Kapselt die gesamte S3-kompatible Speicherlogik (`@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`) vollständig außerhalb des Cores und deckt die Issues **`#21`**, **`#22`** und **`#24`** ab.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Funktionsumfang
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+- **Multi-Provider & Multi-Node-Routing (`#22`):** Unterstützt **AWS S3**, **Cloudflare R2**, **MinIO** und **Garage** mit eigenem `Map<string, S3Client>`-Cache pro `nodeId` und sofortiger Invalidierung bei Konfigurationsänderungen.
+- **Vollständiger `StorageProviderAdapter`:** `presignUpload`, `presignDownload`, Multipart-Uploads (`initiate`, `presignPart`, `complete`, `abort`), `deleteObject` (mit automatischem Fallback in die `cleanup_queue` bei transienten S3-Fehlern) und `healthCheck` (`HeadBucketCommand`).
+- **Club-Quota-Administration (`#21`):** Verwaltung von `quotaBytes` (GiB oder unbegrenzt) und `softLimitPercent` (Standard `90 %`) über `ctx.coreAdmin.storageQuota.setClubQuota(...)`.
+- **Exakter Verbrauchsabgleich (`#24`):** Paginiertes `ListObjectsV2` unter `clubs/<clubId>/` mit exakter Byte-Summierung und Abgleich über `ctx.coreAdmin.storageQuota.reconcileClubUsage(...)`.
+- **Verifizierte Node-Migration (`#22`):** Stream-Copy aller Objekte unter `clubs/<clubId>/` vom Quell- zum Ziel-Node mit Größen- und ETag-Verifikation, anschließender atomarer Umschaltung über `ctx.coreAdmin.storageNodes.assignClubNode(...)` und verzögerter Einplanung der Alt-Objekte in `plugin_storage_s3.cleanup_queue`.
+- **Sicherheit:** AES-256-GCM-Verschlüsselung (`access_key_enc`, `secret_key_enc`) über `STORAGE_ENCRYPTION_KEY` / `SESSION_SECRET` (HKDF-SHA256). Zugangsdaten werden niemals im Klartext gespeichert oder an das Frontend ausgeliefert (nur maskierter Präfix).
 
-</div>
+## Installation in SidelineOS-Core
+
+### Option A: Automatisches Bootstrapping
+
+```env
+CORE_BOOTSTRAP_PLUGINS=https://github.com/moritztw/SidelineOS-storage-s3/releases/latest/download/storage-s3.tar.gz
+```
+
+### Option B: Manuelle Installation im Notfall-Admin
+
+1. Release bauen und paketieren:
+   ```bash
+   npm install
+   npm run pack:plugin
+   ```
+2. `build-release/storage-s3.tar.gz` unter `/admin/system/recovery` hochladen (oder Release-URL angeben).
+3. Privilegierte Capabilities freigeben:
+   - `storage:provider`
+   - `core:storage-quota-manage`
+   - `core:storage-nodes-manage`
+
+## Entwicklung & Tests
+
+```bash
+npm install
+npm run dev          # Lokale System-Admin-Workbench (Port 3000)
+npm run lint         # TypeScript-Prüfung (tsc --noEmit)
+npm test             # Plugin-Build + vollständige Node-Testsuite
+npm run pack:plugin  # Erzeugt build-release/storage-s3.tar.gz + .sha256
+```
+
+## Datenbankschema (`plugin_storage_s3`)
+
+Die Migration `migrations/001_storage_s3_schema.sql` wird vom SidelineOS-Core beim Laden des Plugins idempotent im isolierten Schema `plugin_storage_s3` ausgeführt:
+
+- `storage_nodes` — Multi-Node-Konfigurationen mit verschlüsselten Zugangsdaten und Betriebsstatus (`ACTIVE` | `DRAINING` | `READONLY`).
+- `cleanup_queue` — Retry-Warteschlange mit exponentiellem Backoff für transiente Löschfehler und Migrations-Nachbereitung.
+- `storage_job_runs` — Protokoll der letzten Verbrauchsabgleiche, Migrationen und Cleanup-Läufe.

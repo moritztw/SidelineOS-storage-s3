@@ -1,0 +1,38 @@
+{
+  "id": "storage-s3",
+  "name": "S3 & Multi-Node Storage",
+  "kurzbeschreibung": "Bindet S3-, R2-, MinIO- und Garage-Nodes an, verwaltet Club-Quotas und Cleanup-Jobs.",
+  "version": "1.0.0",
+  "sdkVersion": "2.0",
+  "minCoreVersion": "0.2.0",
+  "author": "moritztw",
+  "repositoryUrl": "https://github.com/moritztw/SidelineOS-storage-s3",
+  "icon": "hard-drive",
+  "permissions": [
+    "db:plugin-schema",
+    "ui:system-panel",
+    "storage:provider",
+    "core:storage-quota-manage",
+    "core:storage-nodes-manage"
+  ],
+  "navigation": {
+    "surface": "system",
+    "scopes": ["global"],
+    "settingsPanels": [
+      {
+        "id": "storage-nodes",
+        "target": "system",
+        "group": "Infrastruktur",
+        "label": "Storage-Nodes (S3)",
+        "routeSegment": "storage-nodes"
+      },
+      {
+        "id": "storage-quotas",
+        "target": "system",
+        "group": "Infrastruktur",
+        "label": "Speicher-Quotas",
+        "routeSegment": "storage-quotas"
+      }
+    ]
+  }
+}
