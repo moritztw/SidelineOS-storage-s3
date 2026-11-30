@@ -1,5 +1,6 @@
 import type { ClubSpeicherStatus } from '@sidelineos/plugin-sdk';
 import type {
+  ApplyDefaultQuotaResult,
   CleanupProcessResult,
   CleanupQueueEntryDTO,
   ClubStorageOverviewDTO,
@@ -10,6 +11,7 @@ import type {
   StorageJobRunDTO,
   StorageNodePublicDTO,
   StorageNodeUpsertInput,
+  StorageQuotaPolicyDTO,
 } from '../types/storage';
 
 export type ApiFetchFn = (subPfad: string, init?: RequestInit) => Promise<Response>;
@@ -175,9 +177,26 @@ export function createStorageApiClient(apiFetch: ApiFetchFn) {
       return data.clubs ?? [];
     },
 
+    getQuotaPolicy: () => request<StorageQuotaPolicyDTO>('/quota-policy'),
+
+    updateQuotaPolicy: (params: {
+      defaultQuotaBytes: number;
+      defaultSoftLimitPercent: number;
+    }) =>
+      request<StorageQuotaPolicyDTO>('/quota-policy', {
+        method: 'PUT',
+        body: JSON.stringify(params),
+      }),
+
+    applyDefaultQuota: (clubIds: string[], force = false) =>
+      request<ApplyDefaultQuotaResult>('/quota-policy/apply-defaults', {
+        method: 'POST',
+        body: JSON.stringify({ clubIds, force }),
+      }),
+
     setClubQuota: async (
       clubId: string,
-      params: { quotaBytes: number | null; softLimitPercent: number }
+      params: { quotaBytes: number | null; softLimitPercent: number; explicitUnlimited?: boolean }
     ): Promise<ClubSpeicherStatus> => {
       const data = await request<{ speicher: ClubSpeicherStatus }>(
         `/clubs/${encodeURIComponent(clubId)}/quota`,

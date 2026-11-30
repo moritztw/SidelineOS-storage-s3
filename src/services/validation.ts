@@ -168,6 +168,7 @@ export function validateObjectKey(raw: unknown): string {
 export function validateQuotaParams(body: unknown): {
   quotaBytes: number | null;
   softLimitPercent: number;
+  explicitUnlimited: boolean;
 } {
   const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   let quotaBytes: number | null = null;
@@ -181,6 +182,15 @@ export function validateQuotaParams(body: unknown): {
       );
     }
     quotaBytes = Math.floor(parsed);
+  } else if (input.quotaMiB !== null && input.quotaMiB !== undefined && input.quotaMiB !== '') {
+    const mib = Number(input.quotaMiB);
+    if (!Number.isFinite(mib) || mib <= 0) {
+      throw new StorageValidationError(
+        'quotaMiB muss größer als 0 sein.',
+        'INVALID_QUOTA'
+      );
+    }
+    quotaBytes = Math.floor(mib * 1024 * 1024);
   } else if (input.quotaGiB !== null && input.quotaGiB !== undefined && input.quotaGiB !== '') {
     const gib = Number(input.quotaGiB);
     if (!Number.isFinite(gib) || gib <= 0) {
@@ -204,9 +214,35 @@ export function validateQuotaParams(body: unknown): {
     );
   }
 
+  const explicitUnlimited = quotaBytes === null && input.explicitUnlimited !== false;
+
   return {
     quotaBytes,
     softLimitPercent: Math.floor(rawSoft),
+    explicitUnlimited,
+  };
+}
+
+export function validateDefaultQuotaPolicyInput(body: unknown): {
+  defaultQuotaBytes: number;
+  defaultSoftLimitPercent: number;
+} {
+  const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const parsed = validateQuotaParams({
+    quotaBytes: input.defaultQuotaBytes ?? input.quotaBytes,
+    quotaMiB: input.defaultQuotaMiB ?? input.quotaMiB,
+    quotaGiB: input.defaultQuotaGiB ?? input.quotaGiB,
+    softLimitPercent: input.defaultSoftLimitPercent ?? input.softLimitPercent,
+  });
+  if (parsed.quotaBytes === null || parsed.quotaBytes <= 0) {
+    throw new StorageValidationError(
+      'Die globale Standard-Quota erfordert ein absolutes Limit in MB oder GB (> 0).',
+      'INVALID_DEFAULT_QUOTA'
+    );
+  }
+  return {
+    defaultQuotaBytes: parsed.quotaBytes,
+    defaultSoftLimitPercent: parsed.softLimitPercent,
   };
 }
 

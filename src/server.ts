@@ -6,15 +6,20 @@ import type {
   SidelineBackendPlugin,
 } from '@sidelineos/plugin-sdk';
 import sql001 from '../migrations/001_storage_s3_schema.sql';
+import sql002 from '../migrations/002_storage_quota_policies.sql';
 import { manifest } from './manifest';
 import { detectEncryptionKeySource, type CryptoEnv } from './services/crypto';
+import type { StorageDriverAdapter } from './services/driverContract';
+import { createS3StorageDriver } from './services/s3Driver';
 import {
   S3StorageProviderManager,
   type StorageProviderManagerOptions,
 } from './services/s3Provider';
 import {
+  applyDefaultQuotaToClubs,
   createStorageNode,
   deleteStorageNode,
+  getQuotaPolicy,
   listCleanupQueue,
   listRecentJobRuns,
   listStorageNodes,
@@ -22,7 +27,9 @@ import {
   processCleanupQueue,
   reconcileClubStorageUsage,
   removeCleanupQueueEntry,
+  setClubExplicitUnlimited,
   setDefaultStorageNode,
+  updateQuotaPolicy,
   updateStorageNode,
 } from './services/storageOperations';
 import {
@@ -70,16 +77,22 @@ function errorResponse(err: unknown): PluginBackendAntwort {
  */
 export function createStorageS3BackendPlugin(
   options: StorageProviderManagerOptions = {}
-): SidelineBackendPlugin & { providerManager: S3StorageProviderManager } {
+): SidelineBackendPlugin & {
+  providerManager: S3StorageProviderManager;
+  storageDriver: StorageDriverAdapter;
+} {
   const env = (options.env ?? process.env) as CryptoEnv & Record<string, string | undefined>;
   const providerManager = new S3StorageProviderManager({ ...options, env });
   const storageProvider = providerManager.createAdapter();
+  let lastBoundDb: PluginBackendKontext['db'] | null = null;
+  const storageDriver = createS3StorageDriver(providerManager, () => lastBoundDb);
 
   const handleRequest = async (
     req: PluginBackendAnfrage,
     ctx: PluginBackendKontext
   ): Promise<PluginBackendAntwort> => {
-    // Isolierten DB-Scope auch für den StorageProviderAdapter binden
+    // Isolierten DB-Scope auch für StorageProviderAdapter & StorageDriverAdapter binden
+    lastBoundDb = ctx.db;
     providerManager.bindDbScope(ctx.db);
 
     if (req.scope !== 'system' || !ctx.user?.istSysadmin) {
@@ -195,6 +208,44 @@ export function createStorageS3BackendPlugin(
         return { status: 200, body: { removed: true } };
       }
 
+      // ---- Globale Standard-Quota-Policy (Issue #1) ----
+      if (method === 'GET' && path === '/quota-policy') {
+        const policy = await getQuotaPolicy(ctx.db);
+        return { status: 200, body: policy };
+      }
+
+      if (method === 'PUT' && path === '/quota-policy') {
+        const policy = await updateQuotaPolicy(ctx.db, req.body);
+        return { status: 200, body: policy };
+      }
+
+      if (method === 'POST' && path === '/quota-policy/apply-defaults') {
+        if (!ctx.hasApprovedCapability('core:storage-quota-manage') || !ctx.coreAdmin?.storageQuota) {
+          return {
+            status: 403,
+            body: {
+              fehler:
+                'Capability "core:storage-quota-manage" muss im Notfall-Admin freigegeben werden.',
+              code: 'CAPABILITY_REQUIRED',
+            },
+          };
+        }
+        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+          string,
+          unknown
+        >;
+        const clubIds = Array.isArray(body.clubIds)
+          ? body.clubIds.map((id) => String(id))
+          : [];
+        const result = await applyDefaultQuotaToClubs({
+          clubIds,
+          force: body.force === true,
+          db: ctx.db,
+          coreAdmin: ctx.coreAdmin,
+        });
+        return { status: 200, body: result };
+      }
+
       // ---- Club-Quotas (#21), Verbrauchsabgleich (#24) & Node-Migration (#22) ----
       const clubQuotaMatch = path.match(/^\/clubs\/([^/]+)\/quota$/);
       if (method === 'PUT' && clubQuotaMatch) {
@@ -210,11 +261,18 @@ export function createStorageS3BackendPlugin(
         }
         const clubId = validateClubId(decodeURIComponent(clubQuotaMatch[1]));
         const params = validateQuotaParams(req.body);
-        const speicher = await ctx.coreAdmin.storageQuota.setClubQuota(clubId, params);
+        const speicher = await ctx.coreAdmin.storageQuota.setClubQuota(clubId, {
+          quotaBytes: params.quotaBytes,
+          softLimitPercent: params.softLimitPercent,
+        });
         if (!speicher) {
           return { status: 404, body: { fehler: `Verein "${clubId}" nicht gefunden.` } };
         }
-        return { status: 200, body: { clubId, speicher } };
+        await setClubExplicitUnlimited(ctx.db, clubId, params.explicitUnlimited);
+        return {
+          status: 200,
+          body: { clubId, speicher, explicitUnlimited: params.explicitUnlimited },
+        };
       }
 
       const clubReconcileMatch = path.match(/^\/clubs\/([^/]+)\/reconcile$/);
@@ -330,8 +388,13 @@ export function createStorageS3BackendPlugin(
         name: '001_storage_s3_schema.sql',
         sql: sql001,
       },
+      {
+        name: '002_storage_quota_policies.sql',
+        sql: sql002,
+      },
     ],
     storageProvider,
+    storageDriver,
     handleRequest,
     providerManager,
   };

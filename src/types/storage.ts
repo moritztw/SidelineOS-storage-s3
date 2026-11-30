@@ -175,3 +175,31 @@ export interface PluginStatusDTO {
   dueCleanupCount: number;
   envFallbackConfigured: boolean;
 }
+
+export interface StorageQuotaPolicyRow {
+  id: number;
+  default_quota_bytes: string | number;
+  default_soft_limit_percent: number;
+  updated_at: string | Date;
+}
+
+export interface ClubQuotaOverrideRow {
+  club_id: string;
+  explicit_unlimited: boolean;
+  updated_at: string | Date;
+}
+
+export interface StorageQuotaPolicyDTO {
+  defaultQuotaBytes: number;
+  defaultSoftLimitPercent: number;
+  explicitUnlimitedClubIds: string[];
+  updatedAt: string;
+}
+
+export interface ApplyDefaultQuotaResult {
+  appliedCount: number;
+  skippedCount: number;
+  defaultQuotaBytes: number;
+  defaultSoftLimitPercent: number;
+  appliedClubIds: string[];
+}

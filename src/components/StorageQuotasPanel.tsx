@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { UnterstuetzteSprache } from '@sidelineos/plugin-sdk';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Calculator,
+  Check,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -13,6 +15,7 @@ import type {
   ClubStorageOverviewDTO,
   StorageJobRunDTO,
   StorageNodePublicDTO,
+  StorageQuotaPolicyDTO,
 } from '../types/storage';
 import { MigrationModal } from './MigrationModal';
 import { QuotaModal } from './QuotaModal';
@@ -23,7 +26,12 @@ interface StorageQuotasPanelProps {
   onContextRefresh: () => Promise<void>;
 }
 
-type QuotaFilter = 'all' | 'warning' | 'hard-limit' | 'unlimited';
+type QuotaFilter = 'all' | 'unconfigured' | 'warning' | 'hard-limit' | 'unlimited';
+type DefaultQuotaUnit = 'MB' | 'GB';
+
+const BYTES_PER_MIB = 1024 * 1024;
+const BYTES_PER_GIB = 1024 * 1024 * 1024;
+const FALLBACK_DEFAULT_QUOTA_BYTES = 25 * BYTES_PER_GIB;
 
 function formatDateTime(iso: string, locale: UnterstuetzteSprache): string {
   try {
@@ -46,9 +54,18 @@ export function StorageQuotasPanel({
   const [clubs, setClubs] = useState<ClubStorageOverviewDTO[]>([]);
   const [nodes, setNodes] = useState<StorageNodePublicDTO[]>([]);
   const [jobs, setJobs] = useState<StorageJobRunDTO[]>([]);
+  const [policy, setPolicy] = useState<StorageQuotaPolicyDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Globale Standard-Quota-Formularzustand (Issue #1)
+  const [defaultAmount, setDefaultAmount] = useState('25');
+  const [defaultUnit, setDefaultUnit] = useState<DefaultQuotaUnit>('GB');
+  const [defaultSoftLimit, setDefaultSoftLimit] = useState('90');
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [applyingDefaults, setApplyingDefaults] = useState(false);
+  const [confirmApplyAll, setConfirmApplyAll] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<QuotaFilter>('all');
@@ -63,28 +80,62 @@ export function StorageQuotasPanel({
 
   const [reconcilingClubId, setReconcilingClubId] = useState<string | null>(null);
 
+  const syncPolicyForm = useCallback((p: StorageQuotaPolicyDTO) => {
+    if (p.defaultQuotaBytes < BYTES_PER_GIB) {
+      setDefaultUnit('MB');
+      setDefaultAmount(String(Math.max(1, Math.round(p.defaultQuotaBytes / BYTES_PER_MIB))));
+    } else {
+      setDefaultUnit('GB');
+      setDefaultAmount(
+        String(Math.round((p.defaultQuotaBytes / BYTES_PER_GIB) * 100) / 100)
+      );
+    }
+    setDefaultSoftLimit(String(p.defaultSoftLimitPercent || 90));
+  }, []);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [clubsData, nodesData, jobsData] = await Promise.all([
+      const [clubsData, nodesData, jobsData, policyData] = await Promise.all([
         api.listClubsStorage(),
         api.listNodes(),
         api.listJobRuns(15),
+        api.getQuotaPolicy().catch(() => null),
       ]);
       setClubs(clubsData);
       setNodes(nodesData);
       setJobs(jobsData);
+      if (policyData) {
+        setPolicy(policyData);
+        syncPolicyForm(policyData);
+      }
     } catch (err) {
       setError(err instanceof StorageApiError ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [api]);
+  }, [api, syncPolicyForm]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const explicitUnlimitedSet = useMemo(
+    () => new Set(policy?.explicitUnlimitedClubIds ?? []),
+    [policy]
+  );
+
+  const isClubUnconfigured = useCallback(
+    (club: ClubStorageOverviewDTO) =>
+      club.speicher.quotaBytes === null && !explicitUnlimitedSet.has(club.id),
+    [explicitUnlimitedSet]
+  );
+
+  const unconfiguredClubs = useMemo(
+    () => clubs.filter((c) => isClubUnconfigured(c)),
+    [clubs, isClubUnconfigured]
+  );
 
   const metrics = useMemo(() => {
     let totalUsed = 0;
@@ -113,13 +164,22 @@ export function StorageQuotasPanel({
   const filteredClubs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return clubs.filter((club) => {
-      if (statusFilter === 'warning' && (!club.speicher.softLimitErreicht || club.speicher.hardLimitErreicht)) {
+      if (statusFilter === 'unconfigured' && !isClubUnconfigured(club)) {
+        return false;
+      }
+      if (
+        statusFilter === 'warning' &&
+        (!club.speicher.softLimitErreicht || club.speicher.hardLimitErreicht)
+      ) {
         return false;
       }
       if (statusFilter === 'hard-limit' && !club.speicher.hardLimitErreicht) {
         return false;
       }
-      if (statusFilter === 'unlimited' && club.speicher.quotaBytes !== null) {
+      if (
+        statusFilter === 'unlimited' &&
+        !(club.speicher.quotaBytes === null && explicitUnlimitedSet.has(club.id))
+      ) {
         return false;
       }
       if (!q) return true;
@@ -129,11 +189,65 @@ export function StorageQuotasPanel({
         club.speicher.nodeId.toLowerCase().includes(q)
       );
     });
-  }, [clubs, searchQuery, statusFilter]);
+  }, [clubs, searchQuery, statusFilter, isClubUnconfigured, explicitUnlimitedSet]);
+
+  const handleSaveDefaultPolicy = async (e: FormEvent) => {
+    e.preventDefault();
+    const numeric = Number(defaultAmount);
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      setError('Bitte eine gültige Standard-Quota größer als 0 angeben.');
+      return;
+    }
+    const bytes = Math.floor(
+      numeric * (defaultUnit === 'MB' ? BYTES_PER_MIB : BYTES_PER_GIB)
+    );
+    const soft = Math.max(50, Math.min(99, Math.floor(Number(defaultSoftLimit) || 90)));
+
+    setSavingPolicy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const updated = await api.updateQuotaPolicy({
+        defaultQuotaBytes: bytes,
+        defaultSoftLimitPercent: soft,
+      });
+      setPolicy(updated);
+      syncPolicyForm(updated);
+      setFeedback(
+        `Globale Standard-Quota gespeichert: ${formatBytes(
+          updated.defaultQuotaBytes
+        )} (Soft-Limit ${updated.defaultSoftLimitPercent} %).`
+      );
+    } catch (err) {
+      setError(err instanceof StorageApiError ? err.message : String(err));
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const handleApplyDefaults = async (targetClubIds: string[]) => {
+    if (targetClubIds.length === 0) return;
+    setApplyingDefaults(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await api.applyDefaultQuota(targetClubIds, false);
+      setConfirmApplyAll(false);
+      setFeedback(
+        `Standard-Quota (${formatBytes(res.defaultQuotaBytes)}, ${res.defaultSoftLimitPercent} %) auf ${res.appliedCount} Verein(e) angewendet.`
+      );
+      await loadData();
+      await onContextRefresh();
+    } catch (err) {
+      setError(err instanceof StorageApiError ? err.message : String(err));
+    } finally {
+      setApplyingDefaults(false);
+    }
+  };
 
   const handleSaveQuota = async (
     clubId: string,
-    params: { quotaBytes: number | null; softLimitPercent: number }
+    params: { quotaBytes: number | null; softLimitPercent: number; explicitUnlimited: boolean }
   ) => {
     setQuotaSaving(true);
     setQuotaError(null);
@@ -208,7 +322,12 @@ export function StorageQuotasPanel({
   const renderClubStateLabel = (club: ClubStorageOverviewDTO) => {
     const s = club.speicher;
     if (s.quotaBytes === null) {
-      return <span className="text-sl-muted">{t('statusUnlimited')}</span>;
+      if (explicitUnlimitedSet.has(club.id)) {
+        return <span className="text-sl-muted">{t('statusUnlimited')}</span>;
+      }
+      return (
+        <span className="font-medium text-sl-warning-text">{t('statusUnconfigured')}</span>
+      );
     }
     if (s.hardLimitErreicht) {
       return <span className="font-medium text-sl-danger-text">{t('statusHardLimit')}</span>;
@@ -218,6 +337,10 @@ export function StorageQuotasPanel({
     }
     return <span className="text-sl-success-text">{t('statusNominal')}</span>;
   };
+
+  const effectiveDefaultQuotaBytes =
+    policy?.defaultQuotaBytes ?? FALLBACK_DEFAULT_QUOTA_BYTES;
+  const effectiveDefaultSoftLimit = policy?.defaultSoftLimitPercent ?? 90;
 
   return (
     <div className="space-y-8">
@@ -277,7 +400,7 @@ export function StorageQuotasPanel({
         <div className="rounded-lg border border-sl-border bg-sl-surface p-4">
           <div className="text-xs text-sl-muted">{t('metricQuotaAllocated')}</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-sl-heading tabular-nums">
-            {metrics.totalQuota > 0 ? formatBytes(metrics.totalQuota) : t('statusUnlimited')}
+            {metrics.totalQuota > 0 ? formatBytes(metrics.totalQuota) : t('noneConfigured')}
           </div>
         </div>
         <div className="rounded-lg border border-sl-border bg-sl-surface p-4">
@@ -302,6 +425,128 @@ export function StorageQuotasPanel({
         </div>
       </div>
 
+      {/* Globale Standard-Quota-Konfiguration (Issue #1) */}
+      <section className="rounded-lg border border-sl-border bg-sl-surface p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="max-w-xl">
+            <h2 className="font-display text-sm font-semibold text-sl-heading">
+              {t('defaultQuotaTitle')}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-sl-muted">
+              {t('defaultQuotaDesc')}
+            </p>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleSaveDefaultPolicy(e)}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <input
+              type="number"
+              aria-label={t('quotaAbsoluteLabel')}
+              min={defaultUnit === 'MB' ? 1 : 0.1}
+              step={defaultUnit === 'MB' ? 50 : 0.5}
+              required
+              disabled={savingPolicy}
+              value={defaultAmount}
+              onChange={(e) => setDefaultAmount(e.target.value)}
+              className="w-24 rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 font-mono text-xs text-sl-primary tabular-nums focus:border-sl-accent focus:outline-none"
+            />
+            <div className="flex items-center gap-1 rounded-md border border-sl-border bg-sl-canvas p-0.5">
+              {(['MB', 'GB'] as const).map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  disabled={savingPolicy}
+                  onClick={() => setDefaultUnit(u)}
+                  className={`rounded px-2 py-1 font-mono text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    defaultUnit === u
+                      ? 'bg-sl-elevated text-sl-heading'
+                      : 'text-sl-muted hover:text-sl-primary'
+                  }`}
+                >
+                  {u}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                aria-label={t('quotaSoftLimitLabel')}
+                min={50}
+                max={99}
+                step={1}
+                required
+                disabled={savingPolicy}
+                value={defaultSoftLimit}
+                onChange={(e) => setDefaultSoftLimit(e.target.value)}
+                className="w-16 rounded-md border border-sl-border bg-sl-canvas px-2 py-1.5 font-mono text-xs text-sl-primary tabular-nums focus:border-sl-accent focus:outline-none"
+              />
+              <span className="font-mono text-xs text-sl-muted">%</span>
+            </div>
+            <button
+              type="submit"
+              disabled={savingPolicy}
+              className="rounded-md bg-sl-accent px-3.5 py-1.5 text-xs font-semibold text-sl-accent-contrast transition-colors hover:bg-sl-accent-hover disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              {savingPolicy ? t('defaultQuotaSaving') : t('defaultQuotaSave')}
+            </button>
+          </form>
+        </div>
+
+        {unconfiguredClubs.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sl-border pt-3.5 text-xs">
+            <div className="flex items-center gap-2 text-sl-warning-text">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-sl-accent" aria-hidden="true" />
+              <span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {unconfiguredClubs.length}
+                </span>{' '}
+                {t('defaultQuotaUnconfiguredBanner')} (Standard:{' '}
+                <span className="font-mono tabular-nums">
+                  {formatBytes(effectiveDefaultQuotaBytes)}
+                </span>{' '}
+                · {effectiveDefaultSoftLimit} %)
+              </span>
+            </div>
+
+            {confirmApplyAll ? (
+              <div className="flex items-center gap-2">
+                <span className="text-sl-muted">{t('defaultQuotaApplyConfirm')}</span>
+                <button
+                  type="button"
+                  disabled={applyingDefaults}
+                  onClick={() => setConfirmApplyAll(false)}
+                  className="rounded border border-sl-border px-2.5 py-1 text-[11px] text-sl-primary hover:bg-sl-elevated whitespace-nowrap shrink-0"
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={applyingDefaults}
+                  onClick={() =>
+                    void handleApplyDefaults(unconfiguredClubs.map((c) => c.id))
+                  }
+                  className="inline-flex items-center gap-1 rounded bg-sl-accent px-3 py-1 text-[11px] font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  <Check className="h-3 w-3" aria-hidden="true" />
+                  <span>{t('defaultQuotaApplyYes')}</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={applyingDefaults}
+                onClick={() => setConfirmApplyAll(true)}
+                className="rounded-md border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs font-medium text-sl-primary transition-colors hover:bg-sl-elevated whitespace-nowrap shrink-0"
+              >
+                {t('defaultQuotaApplyAll')}
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* Filter & Search Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative min-w-[240px] flex-1 max-w-sm">
@@ -318,10 +563,11 @@ export function StorageQuotasPanel({
           />
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface p-1">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-sl-border bg-sl-surface p-1">
           {(
             [
               ['all', t('filterAll')],
+              ['unconfigured', t('filterUnconfigured')],
               ['warning', t('filterWarning')],
               ['hard-limit', t('filterHardLimit')],
               ['unlimited', t('filterUnlimited')],
@@ -374,6 +620,7 @@ export function StorageQuotasPanel({
               <tbody className="divide-y divide-sl-border">
                 {filteredClubs.map((club) => {
                   const s = club.speicher;
+                  const unconfigured = isClubUnconfigured(club);
                   const pct = Math.min(100, s.auslastungProzent ?? 0);
                   const isReconciling = reconcilingClubId === club.id;
                   const barColor = s.hardLimitErreicht
@@ -395,13 +642,15 @@ export function StorageQuotasPanel({
                         {s.nodeId}
                       </td>
 
-                      <td className="min-w-[210px] px-4 py-3.5 align-top">
+                      <td className="min-w-[220px] px-4 py-3.5 align-top">
                         <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
                           <span className="text-sl-primary">
                             {formatBytes(s.usedBytes)} /{' '}
                             {s.quotaBytes !== null
                               ? formatBytes(s.quotaBytes)
-                              : t('statusUnlimited')}
+                              : unconfigured
+                                ? t('noneConfigured')
+                                : t('statusUnlimited')}
                           </span>
                           {s.auslastungProzent !== null && (
                             <span className="text-[11px] text-sl-muted">
@@ -427,6 +676,18 @@ export function StorageQuotasPanel({
 
                       <td className="px-4 py-3.5 text-right align-top">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {unconfigured && (
+                            <button
+                              type="button"
+                              disabled={applyingDefaults}
+                              onClick={() => void handleApplyDefaults([club.id])}
+                              className="inline-flex items-center gap-1 rounded border border-sl-accent/50 bg-sl-accent/10 px-2.5 py-1.5 text-[11px] font-medium text-sl-warning-text transition-colors hover:bg-sl-accent/20 disabled:opacity-60 whitespace-nowrap shrink-0"
+                            >
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              <span>{t('applyDefaultSingle')}</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => {
@@ -537,6 +798,9 @@ export function StorageQuotasPanel({
 
       <QuotaModal
         club={quotaClub}
+        defaultQuotaBytes={effectiveDefaultQuotaBytes}
+        defaultSoftLimitPercent={effectiveDefaultSoftLimit}
+        isExplicitUnlimited={Boolean(quotaClub && explicitUnlimitedSet.has(quotaClub.id))}
         locale={locale}
         saving={quotaSaving}
         error={quotaError}

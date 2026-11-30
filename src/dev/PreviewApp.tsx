@@ -30,6 +30,9 @@ interface PreviewStore {
   objectsByNode: Record<string, PreviewObject[]>;
   cleanupQueue: CleanupQueueEntryDTO[];
   jobs: StorageJobRunDTO[];
+  defaultQuotaBytes: number;
+  defaultSoftLimitPercent: number;
+  explicitUnlimitedClubIds: string[];
   nextId: number;
 }
 
@@ -181,6 +184,17 @@ function createInitialPreviewStore(): PreviewStore {
         softLimitPercent: 90,
       }),
     },
+    {
+      id: 'club-sharks',
+      slug: 'stuttgart-sharks',
+      name: 'Stuttgart Sharks e.V.',
+      speicher: computeStorageStatus({
+        nodeId: 'garage-eu-1',
+        quotaBytes: null,
+        usedBytes: Math.round(3.2 * GIB),
+        softLimitPercent: 90,
+      }),
+    },
   ];
 
   const cleanupQueue: CleanupQueueEntryDTO[] = [
@@ -240,6 +254,9 @@ function createInitialPreviewStore(): PreviewStore {
     objectsByNode,
     cleanupQueue,
     jobs,
+    defaultQuotaBytes: 25 * GIB,
+    defaultSoftLimitPercent: 90,
+    explicitUnlimitedClubIds: ['club-wolves'],
     nextId: 200,
   };
 }
@@ -484,6 +501,64 @@ export function PreviewApp() {
       return jsonResponse({ clubs: [...store.clubs] });
     }
 
+    // Globale Standard-Quota-Policy (Issue #1)
+    if (method === 'GET' && path === '/quota-policy') {
+      return jsonResponse({
+        defaultQuotaBytes: store.defaultQuotaBytes,
+        defaultSoftLimitPercent: store.defaultSoftLimitPercent,
+        explicitUnlimitedClubIds: [...store.explicitUnlimitedClubIds],
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    if (method === 'PUT' && path === '/quota-policy') {
+      const nextBytes = Number(body.defaultQuotaBytes);
+      if (!Number.isFinite(nextBytes) || nextBytes <= 0) {
+        return jsonResponse({ fehler: 'Standard-Quota muss größer als 0 sein.' }, 400);
+      }
+      store.defaultQuotaBytes = Math.floor(nextBytes);
+      store.defaultSoftLimitPercent = Math.max(
+        50,
+        Math.min(99, Math.floor(Number(body.defaultSoftLimitPercent ?? 90)))
+      );
+      return jsonResponse({
+        defaultQuotaBytes: store.defaultQuotaBytes,
+        defaultSoftLimitPercent: store.defaultSoftLimitPercent,
+        explicitUnlimitedClubIds: [...store.explicitUnlimitedClubIds],
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    if (method === 'POST' && path === '/quota-policy/apply-defaults') {
+      const ids = Array.isArray(body.clubIds) ? body.clubIds.map(String) : [];
+      const explicitSet = new Set(store.explicitUnlimitedClubIds);
+      const appliedClubIds: string[] = [];
+      let skippedCount = 0;
+
+      for (const id of ids) {
+        const club = store.clubs.find((c) => c.id === id);
+        if (!club || (club.speicher.quotaBytes !== null && body.force !== true) || (explicitSet.has(id) && body.force !== true)) {
+          skippedCount += 1;
+          continue;
+        }
+        club.speicher = computeStorageStatus({
+          nodeId: club.speicher.nodeId,
+          quotaBytes: store.defaultQuotaBytes,
+          usedBytes: club.speicher.usedBytes,
+          softLimitPercent: store.defaultSoftLimitPercent,
+        });
+        store.explicitUnlimitedClubIds = store.explicitUnlimitedClubIds.filter((x) => x !== id);
+        appliedClubIds.push(id);
+      }
+      return jsonResponse({
+        appliedCount: appliedClubIds.length,
+        skippedCount,
+        defaultQuotaBytes: store.defaultQuotaBytes,
+        defaultSoftLimitPercent: store.defaultSoftLimitPercent,
+        appliedClubIds,
+      });
+    }
+
     // Update Club Quota
     const quotaMatch = path.match(/^\/clubs\/([^/]+)\/quota$/);
     if (method === 'PUT' && quotaMatch) {
@@ -493,6 +568,7 @@ export function PreviewApp() {
       const quotaBytes =
         body.quotaBytes === null || body.quotaBytes === undefined ? null : Number(body.quotaBytes);
       const softLimitPercent = Number(body.softLimitPercent ?? club.speicher.softLimitPercent);
+      const explicitUnlimited = quotaBytes === null && body.explicitUnlimited !== false;
       const nextSpeicher = computeStorageStatus({
         nodeId: club.speicher.nodeId,
         quotaBytes,
@@ -500,7 +576,10 @@ export function PreviewApp() {
         softLimitPercent,
       });
       club.speicher = nextSpeicher;
-      return jsonResponse({ clubId, speicher: nextSpeicher });
+      store.explicitUnlimitedClubIds = explicitUnlimited
+        ? Array.from(new Set([...store.explicitUnlimitedClubIds, clubId]))
+        : store.explicitUnlimitedClubIds.filter((x) => x !== clubId);
+      return jsonResponse({ clubId, speicher: nextSpeicher, explicitUnlimited });
     }
 
     // Reconcile Club Usage

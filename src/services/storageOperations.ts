@@ -14,15 +14,19 @@ import type {
   PluginDbScope,
 } from '@sidelineos/plugin-sdk';
 import type {
+  ApplyDefaultQuotaResult,
   CleanupProcessResult,
   CleanupQueueEntryDTO,
   CleanupQueueEntryRow,
+  ClubQuotaOverrideRow,
   MigrateClubNodeResult,
   ReconcileClubUsageResult,
   StorageJobRunDTO,
   StorageJobRunRow,
   StorageNodePublicDTO,
   StorageNodeRow,
+  StorageQuotaPolicyDTO,
+  StorageQuotaPolicyRow,
 } from '../types/storage';
 import {
   decryptSecret,
@@ -35,6 +39,7 @@ import {
   StorageValidationError,
   normalizeEtag,
   validateClubId,
+  validateDefaultQuotaPolicyInput,
   validateNodeId,
   validateNodeUpsertInput,
 } from './validation';
@@ -875,4 +880,130 @@ export async function listRecentJobRuns(
     [safeLimit]
   );
   return res.rows.map(rowToJobRunDto);
+}
+
+const DEFAULT_FALLBACK_QUOTA_BYTES = 25 * 1024 * 1024 * 1024; // 25 GiB
+
+export async function getQuotaPolicy(db: PluginDbScope): Promise<StorageQuotaPolicyDTO> {
+  const [policyRes, overridesRes] = await Promise.all([
+    db.query<StorageQuotaPolicyRow>(
+      `SELECT id, default_quota_bytes, default_soft_limit_percent, updated_at
+         FROM storage_quota_policies
+        WHERE id = 1
+        LIMIT 1`
+    ),
+    db.query<ClubQuotaOverrideRow>(
+      `SELECT club_id, explicit_unlimited, updated_at
+         FROM club_quota_overrides
+        WHERE explicit_unlimited = TRUE`
+    ),
+  ]);
+
+  const row = policyRes.rows[0];
+  return {
+    defaultQuotaBytes: row
+      ? Math.max(1, Math.floor(Number(row.default_quota_bytes)))
+      : DEFAULT_FALLBACK_QUOTA_BYTES,
+    defaultSoftLimitPercent: row ? Number(row.default_soft_limit_percent) : 90,
+    explicitUnlimitedClubIds: overridesRes.rows.map((r) => r.club_id),
+    updatedAt: row ? toIsoString(row.updated_at) : new Date().toISOString(),
+  };
+}
+
+export async function updateQuotaPolicy(
+  db: PluginDbScope,
+  rawInput: unknown
+): Promise<StorageQuotaPolicyDTO> {
+  const validated = validateDefaultQuotaPolicyInput(rawInput);
+
+  await db.query(
+    `INSERT INTO storage_quota_policies (id, default_quota_bytes, default_soft_limit_percent, updated_at)
+     VALUES (1, $1, $2, NOW())
+     ON CONFLICT (id) DO UPDATE
+       SET default_quota_bytes = EXCLUDED.default_quota_bytes,
+           default_soft_limit_percent = EXCLUDED.default_soft_limit_percent,
+           updated_at = NOW()`,
+    [validated.defaultQuotaBytes, validated.defaultSoftLimitPercent]
+  );
+
+  return getQuotaPolicy(db);
+}
+
+export async function setClubExplicitUnlimited(
+  db: PluginDbScope,
+  clubId: string,
+  explicitUnlimited: boolean
+): Promise<void> {
+  const cleanId = validateClubId(clubId);
+  await db.query(
+    `INSERT INTO club_quota_overrides (club_id, explicit_unlimited, updated_at)
+     VALUES ($1, $2, NOW())
+     ON CONFLICT (club_id) DO UPDATE
+       SET explicit_unlimited = EXCLUDED.explicit_unlimited,
+           updated_at = NOW()`,
+    [cleanId, explicitUnlimited]
+  );
+}
+
+/**
+ * Wendet die globale Standard-Quota gezielt auf Vereine an, die im Core noch
+ * kein absolutes Limit (NULL) besitzen und nicht bewusst als unbegrenzt markiert wurden (Issue #1).
+ */
+export async function applyDefaultQuotaToClubs(params: {
+  clubIds: string[];
+  force?: boolean;
+  db: PluginDbScope;
+  coreAdmin: PluginCoreAdminScope;
+}): Promise<ApplyDefaultQuotaResult> {
+  const quotaScope = params.coreAdmin.storageQuota;
+  if (!quotaScope) {
+    throw new StorageValidationError(
+      'Capability "core:storage-quota-manage" ist nicht freigegeben.',
+      'CAPABILITY_REQUIRED',
+      403
+    );
+  }
+
+  if (!Array.isArray(params.clubIds) || params.clubIds.length === 0) {
+    throw new StorageValidationError(
+      'Mindestens eine gültige clubId muss angegeben werden.',
+      'INVALID_CLUB_IDS'
+    );
+  }
+
+  const policy = await getQuotaPolicy(params.db);
+  const explicitSet = new Set(policy.explicitUnlimitedClubIds);
+  const appliedClubIds: string[] = [];
+  let skippedCount = 0;
+
+  for (const rawId of params.clubIds) {
+    const clubId = validateClubId(rawId);
+    const current = await quotaScope.getClubStorage(clubId);
+    if (!current) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const alreadyLimited = current.quotaBytes !== null;
+    const isExplicitUnlimited = explicitSet.has(clubId);
+    if (!params.force && (alreadyLimited || isExplicitUnlimited)) {
+      skippedCount += 1;
+      continue;
+    }
+
+    await quotaScope.setClubQuota(clubId, {
+      quotaBytes: policy.defaultQuotaBytes,
+      softLimitPercent: policy.defaultSoftLimitPercent,
+    });
+    await setClubExplicitUnlimited(params.db, clubId, false);
+    appliedClubIds.push(clubId);
+  }
+
+  return {
+    appliedCount: appliedClubIds.length,
+    skippedCount,
+    defaultQuotaBytes: policy.defaultQuotaBytes,
+    defaultSoftLimitPercent: policy.defaultSoftLimitPercent,
+    appliedClubIds,
+  };
 }

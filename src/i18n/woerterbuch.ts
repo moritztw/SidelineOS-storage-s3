@@ -91,6 +91,7 @@ const WOERTERBUCH = {
     // Quotas table & actions
     searchClubsPlaceholder: 'Verein nach Name, Slug oder Node suchen…',
     filterAll: 'Alle',
+    filterUnconfigured: 'Kein Limit',
     filterWarning: 'Warnung',
     filterHardLimit: 'Upload-Stopp',
     filterUnlimited: 'Unbegrenzt',
@@ -103,17 +104,37 @@ const WOERTERBUCH = {
     statusWarning: 'Soft-Limit',
     statusHardLimit: '100 % Stopp',
     statusUnlimited: 'Unbegrenzt',
+    statusUnconfigured: 'Kein Limit (Standard ausstehend)',
     editQuota: 'Quota',
+    applyDefaultSingle: 'Standard setzen',
     reconcileUsage: 'Abgleichen',
     reconciling: 'Zähle Objekte…',
     migrateNode: 'Migrieren',
     emptyClubsTitle: 'Keine Vereine gefunden',
     emptyClubsDesc: 'Für den aktuellen Filter wurden keine Vereine zurückgegeben.',
 
+    // Global default quota bar
+    defaultQuotaTitle: 'Globale Standard-Quota (Vereins-Speicherpool)',
+    defaultQuotaDesc:
+      'Definiert das Standard-Limit in MB oder GB für Vereine ohne eigenes Kontingent (gilt für den gemeinsamen Vereins- und Videospeicher).',
+    defaultQuotaSave: 'Standard speichern',
+    defaultQuotaSaving: 'Speichere…',
+    defaultQuotaUnconfiguredBanner: 'Vereine ohne absolutes Limit im Core gefunden',
+    defaultQuotaApplyAll: 'Standard-Quota anwenden',
+    defaultQuotaApplyConfirm: 'Standard-Quota wirklich auf alle unkonfigurierten Vereine anwenden?',
+    defaultQuotaApplyYes: 'Jetzt anwenden',
+
     // Quota Modal
     quotaModalTitle: 'Speicher-Quota festlegen',
-    quotaUnlimitedToggle: 'Unbegrenzter Speicherpool (kein Hard-Limit)',
-    quotaGiBLabel: 'Speicherlimit (GiB)',
+    quotaModeLabel: 'Limit-Modus',
+    quotaModeLimited: 'Begrenzt (MB / GB)',
+    quotaModeUnlimited: 'Bewusst unbegrenzt',
+    quotaUnconfiguredHint:
+      'Für diesen Verein ist im Core noch kein absolutes Limit hinterlegt (bisher als „Unbegrenzt“ angezeigt). Das Feld ist mit der globalen Standard-Quota vorbelegt.',
+    quotaAbsoluteLabel: 'Absolutes Speicherlimit',
+    quotaUnlimitedNotice:
+      'Dieser Verein wird ausdrücklich als unbegrenzt markiert. Das Upload-Hard-Limit (100 %) ist deaktiviert; es greift keine automatische Standard-Quota.',
+    quotaPreviewLabel: 'Effektive Grenzen (Vereins- & Videospeicher)',
     quotaSoftLimitLabel: 'Soft-Limit-Warnschwelle (%)',
     quotaSoftLimitHint:
       'Zwischen 50 % und 99 % (Standard: 90 %). Ab diesem Wert zeigt SidelineOS-Core ein Warnbanner an; bei 100 % werden neue Uploads gestoppt.',
@@ -148,7 +169,7 @@ const WOERTERBUCH = {
       'Manages S3-compatible storage nodes with AES-256-GCM encrypted credentials, multi-node routing, and automatic cleanup queue.',
     quotasTitle: 'Club Storage Quotas & Migration',
     quotasSubtitle:
-      'Configures club quotas in GiB, reconciles exact usage via ListObjectsV2, and migrates clubs cleanly between storage nodes.',
+      'Configures club quotas in MB/GB, reconciles exact usage via ListObjectsV2, and migrates clubs cleanly between storage nodes.',
 
     metricTotalNodes: 'Configured Nodes',
     metricActiveNodes: 'Active Nodes',
@@ -225,6 +246,7 @@ const WOERTERBUCH = {
 
     searchClubsPlaceholder: 'Search club by name, slug, or node…',
     filterAll: 'All',
+    filterUnconfigured: 'No Limit',
     filterWarning: 'Warning',
     filterHardLimit: 'Hard Limit',
     filterUnlimited: 'Unlimited',
@@ -237,16 +259,35 @@ const WOERTERBUCH = {
     statusWarning: 'Soft Limit',
     statusHardLimit: '100% Stop',
     statusUnlimited: 'Unlimited',
+    statusUnconfigured: 'No limit (default pending)',
     editQuota: 'Quota',
+    applyDefaultSingle: 'Apply Default',
     reconcileUsage: 'Reconcile',
     reconciling: 'Scanning objects…',
     migrateNode: 'Migrate',
     emptyClubsTitle: 'No clubs found',
     emptyClubsDesc: 'No clubs matched the current filter.',
 
+    defaultQuotaTitle: 'Global Default Quota (Shared Club Pool)',
+    defaultQuotaDesc:
+      'Defines the default absolute limit in MB or GB for clubs without an explicit quota (applies to club and video storage).',
+    defaultQuotaSave: 'Save Default',
+    defaultQuotaSaving: 'Saving…',
+    defaultQuotaUnconfiguredBanner: 'clubs without an absolute limit in Core',
+    defaultQuotaApplyAll: 'Apply Default Quota',
+    defaultQuotaApplyConfirm: 'Apply the default quota to all unconfigured clubs now?',
+    defaultQuotaApplyYes: 'Apply Now',
+
     quotaModalTitle: 'Configure Storage Quota',
-    quotaUnlimitedToggle: 'Unlimited storage pool (no hard limit)',
-    quotaGiBLabel: 'Quota Limit (GiB)',
+    quotaModeLabel: 'Limit Mode',
+    quotaModeLimited: 'Limited (MB / GB)',
+    quotaModeUnlimited: 'Explicitly Unlimited',
+    quotaUnconfiguredHint:
+      'This club currently has no absolute limit set in Core (previously displayed as "Unlimited"). Pre-filled with the global default quota.',
+    quotaAbsoluteLabel: 'Absolute Storage Limit',
+    quotaUnlimitedNotice:
+      'This club will be marked explicitly unlimited. The 100% upload hard stop is disabled and the default quota will not overwrite it.',
+    quotaPreviewLabel: 'Effective Limits (Club & Video Storage)',
     quotaSoftLimitLabel: 'Soft-Limit Warning Threshold (%)',
     quotaSoftLimitHint:
       'Between 50% and 99% (default: 90%). Core shows a warning banner above this threshold and blocks new uploads at 100%.',
