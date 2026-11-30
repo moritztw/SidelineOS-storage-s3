@@ -1,74 +1,21 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type {
   BenutzerKonto,
-  ClubSpeicherStatus,
   PrivilegiertePluginPermission,
+  StorageDriverNodeDescriptor,
   UnterstuetzteSprache,
 } from '@sidelineos/plugin-sdk';
-import { HardDrive, Layers } from 'lucide-react';
+import { Activity, HardDrive, Terminal } from 'lucide-react';
 import plugin from '../client';
 import type {
   CleanupQueueEntryDTO,
-  ClubStorageOverviewDTO,
-  StorageJobRunDTO,
   StorageNodePublicDTO,
   StorageNodeUpsertInput,
 } from '../types/storage';
 
-const GIB = 1024 * 1024 * 1024;
-const MIB = 1024 * 1024;
-
-interface PreviewObject {
-  key: string;
-  size: number;
-  etag: string;
-}
-
 interface PreviewStore {
   nodes: StorageNodePublicDTO[];
-  clubs: ClubStorageOverviewDTO[];
-  objectsByNode: Record<string, PreviewObject[]>;
   cleanupQueue: CleanupQueueEntryDTO[];
-  jobs: StorageJobRunDTO[];
-  defaultQuotaBytes: number;
-  defaultSoftLimitPercent: number;
-  explicitUnlimitedClubIds: string[];
-  nextId: number;
-}
-
-function computeStorageStatus(params: {
-  nodeId: string;
-  quotaBytes: number | null;
-  usedBytes: number;
-  softLimitPercent: number;
-}): ClubSpeicherStatus {
-  const usedBytes = Math.max(0, Math.floor(params.usedBytes));
-  const quotaBytes =
-    params.quotaBytes !== null && params.quotaBytes > 0 ? Math.floor(params.quotaBytes) : null;
-  const softLimitPercent = Math.max(50, Math.min(99, Math.floor(params.softLimitPercent || 90)));
-
-  if (quotaBytes === null) {
-    return {
-      nodeId: params.nodeId,
-      quotaBytes: null,
-      usedBytes,
-      softLimitPercent,
-      auslastungProzent: null,
-      softLimitErreicht: false,
-      hardLimitErreicht: false,
-    };
-  }
-
-  const pct = Math.min(100, Math.round((usedBytes / quotaBytes) * 1000) / 10);
-  return {
-    nodeId: params.nodeId,
-    quotaBytes,
-    usedBytes,
-    softLimitPercent,
-    auslastungProzent: pct,
-    softLimitErreicht: pct >= softLimitPercent,
-    hardLimitErreicht: usedBytes >= quotaBytes,
-  };
 }
 
 function maskKeyPreview(key: string): string {
@@ -84,6 +31,7 @@ function createInitialPreviewStore(): PreviewStore {
   const initialNodes: StorageNodePublicDTO[] = [
     {
       nodeId: 'garage-eu-1',
+      qualifiedNodeId: 's3:garage-eu-1',
       label: 'Garage EU Primary (Frankfurt)',
       endpoint: 'https://s3.garage-eu1.sideline.internal',
       region: 'garage',
@@ -97,6 +45,7 @@ function createInitialPreviewStore(): PreviewStore {
     },
     {
       nodeId: 'r2-archive',
+      qualifiedNodeId: 's3:r2-archive',
       label: 'Cloudflare R2 Cold Archive',
       endpoint: 'https://8a41f90c2b1e.r2.cloudflarestorage.com',
       region: 'auto',
@@ -110,6 +59,7 @@ function createInitialPreviewStore(): PreviewStore {
     },
     {
       nodeId: 'minio-legacy',
+      qualifiedNodeId: 's3:minio-legacy',
       label: 'MinIO Legacy Rack B',
       endpoint: 'https://minio-b.sideline.internal:9000',
       region: 'eu-central-1',
@@ -123,141 +73,23 @@ function createInitialPreviewStore(): PreviewStore {
     },
   ];
 
-  const objectsByNode: Record<string, PreviewObject[]> = {
-    'garage-eu-1': [
-      { key: 'clubs/club-eagles/teams/seniors/video/game-week04-sideline.mp4', size: Math.round(18.4 * GIB), etag: 'a1b2c3d4e501' },
-      { key: 'clubs/club-eagles/teams/seniors/video/game-week05-endzone.mp4', size: Math.round(14.1 * GIB), etag: 'a1b2c3d4e502' },
-      { key: 'clubs/club-eagles/teams/u19/video/scrimmage-oct.mp4', size: Math.round(9.7 * GIB), etag: 'a1b2c3d4e503' },
-      { key: 'clubs/club-panthers/teams/first/video/playoffs-cutup.mp4', size: Math.round(47.2 * GIB), etag: 'b2c3d4e5f601' },
-      { key: 'clubs/club-panthers/teams/first/playbook/offense-2026.pdf', size: Math.round(420 * MIB), etag: 'b2c3d4e5f602' },
-    ],
-    'minio-legacy': [
-      { key: 'clubs/club-falcons/teams/herren/video/season-2025-full.mp4', size: Math.round(50.3 * GIB), etag: 'c3d4e5f60701' },
-    ],
-    'r2-archive': [
-      { key: 'clubs/club-wolves/teams/seniors/video/archive-2024.mp4', size: Math.round(62.8 * GIB), etag: 'd4e5f6070801' },
-    ],
-  };
-
-  const clubs: ClubStorageOverviewDTO[] = [
-    {
-      id: 'club-eagles',
-      slug: 'munich-eagles',
-      name: 'Munich Eagles e.V.',
-      speicher: computeStorageStatus({
-        nodeId: 'garage-eu-1',
-        quotaBytes: 100 * GIB,
-        usedBytes: Math.round(41.6 * GIB),
-        softLimitPercent: 90,
-      }),
-    },
-    {
-      id: 'club-panthers',
-      slug: 'hamburg-panthers',
-      name: 'Hamburg Panthers',
-      speicher: computeStorageStatus({
-        nodeId: 'garage-eu-1',
-        quotaBytes: 50 * GIB,
-        usedBytes: Math.round(47.6 * GIB),
-        softLimitPercent: 90,
-      }),
-    },
-    {
-      id: 'club-falcons',
-      slug: 'cologne-falcons',
-      name: 'Cologne Falcons',
-      speicher: computeStorageStatus({
-        nodeId: 'minio-legacy',
-        quotaBytes: 50 * GIB,
-        usedBytes: Math.round(50.3 * GIB),
-        softLimitPercent: 90,
-      }),
-    },
-    {
-      id: 'club-wolves',
-      slug: 'berlin-wolves',
-      name: 'Berlin Wolves Academy',
-      speicher: computeStorageStatus({
-        nodeId: 'r2-archive',
-        quotaBytes: null,
-        usedBytes: Math.round(62.8 * GIB),
-        softLimitPercent: 90,
-      }),
-    },
-    {
-      id: 'club-sharks',
-      slug: 'stuttgart-sharks',
-      name: 'Stuttgart Sharks e.V.',
-      speicher: computeStorageStatus({
-        nodeId: 'garage-eu-1',
-        quotaBytes: null,
-        usedBytes: Math.round(3.2 * GIB),
-        softLimitPercent: 90,
-      }),
-    },
-  ];
-
+  // Ein einzelner v1.x-Legacy-Cleanup-Eintrag zum Demonstrieren des Drain-Verhaltens
   const cleanupQueue: CleanupQueueEntryDTO[] = [
     {
       id: '104',
       nodeId: 'minio-legacy',
-      objectKey: 'clubs/club-eagles/teams/seniors/video/tmp-transcode-019.mp4',
-      attempts: 2,
-      lastError: '503 SlowDown: Please reduce your request rate.',
+      objectKey: 'clubs/club-eagles/teams/seniors/video/legacy-v1-tmp.mp4',
+      attempts: 1,
+      lastError: 'Altbestand aus v1.x — bereit zum Leeren',
       nextRetryAt: new Date(now - 120_000).toISOString(),
       createdAt: new Date(now - 3_600_000).toISOString(),
       isDue: true,
-    },
-    {
-      id: '105',
-      nodeId: 'minio-legacy',
-      objectKey: 'clubs/club-wolves/teams/seniors/video/archive-2024.mp4',
-      attempts: 0,
-      lastError: 'Migriert nach r2-archive (Club club-wolves)',
-      nextRetryAt: new Date(now + 42 * 60_000).toISOString(),
-      createdAt: new Date(now - 18 * 60_000).toISOString(),
-      isDue: false,
-    },
-  ];
-
-  const jobs: StorageJobRunDTO[] = [
-    {
-      id: '12',
-      jobType: 'MIGRATE',
-      clubId: 'club-wolves',
-      sourceNodeId: 'minio-legacy',
-      targetNodeId: 'r2-archive',
-      status: 'SUCCEEDED',
-      objectsProcessed: 1,
-      bytesProcessed: Math.round(62.8 * GIB),
-      summary:
-        '1 Objekt verifiziert von minio-legacy nach r2-archive migriert; Cleanup in 60 Min.',
-      createdAt: new Date(now - 18 * 60_000).toISOString(),
-    },
-    {
-      id: '11',
-      jobType: 'RECONCILE',
-      clubId: 'club-panthers',
-      sourceNodeId: 'garage-eu-1',
-      targetNodeId: null,
-      status: 'SUCCEEDED',
-      objectsProcessed: 2,
-      bytesProcessed: Math.round(47.6 * GIB),
-      summary: '2 Objekte unter clubs/club-panthers/ gezählt (Delta +128 MiB).',
-      createdAt: new Date(now - 4 * 3_600_000).toISOString(),
     },
   ];
 
   return {
     nodes: initialNodes,
-    clubs,
-    objectsByNode,
     cleanupQueue,
-    jobs,
-    defaultQuotaBytes: 25 * GIB,
-    defaultSoftLimitPercent: 90,
-    explicitUnlimitedClubIds: ['club-wolves'],
-    nextId: 200,
   };
 }
 
@@ -280,11 +112,11 @@ const DEMO_SYSADMIN: BenutzerKonto = {
 };
 
 export function PreviewApp() {
-  const [activePanelId, setActivePanelId] = useState<'storage-nodes' | 'storage-quotas'>(
-    'storage-nodes'
-  );
+  const [activeTab, setActiveTab] = useState<'storage-nodes' | 'driver-console'>('storage-nodes');
   const [locale, setLocale] = useState<UnterstuetzteSprache>('de');
   const storeRef = useRef<PreviewStore>(createInitialPreviewStore());
+  const [driverOutput, setDriverOutput] = useState<string>('');
+  const [selectedProbeNode, setSelectedProbeNode] = useState<string>('s3:garage-eu-1');
 
   const apiFetch = useCallback(async (subPath: string, init?: RequestInit): Promise<Response> => {
     const store = storeRef.current;
@@ -298,19 +130,18 @@ export function PreviewApp() {
 
     // Status
     if (method === 'GET' && (path === '/' || path === '/status')) {
-      const capabilities: Record<PrivilegiertePluginPermission, boolean> = {
-        'storage:provider': true,
-        'core:storage-quota-manage': true,
-        'core:storage-nodes-manage': true,
-        'core:org-manage': false,
-        'core:users-manage': false,
-        'core:plugins-manage': false,
-        'dev:git-install': false,
+      const capabilities: Partial<Record<PrivilegiertePluginPermission, boolean>> = {
+        'storage:driver': true,
       };
       return jsonResponse({
         pluginId: plugin.manifest.id,
         version: plugin.manifest.version,
-        providerId: 'storage-s3',
+        driverId: 's3',
+        driverLabel: 'S3 / R2 / MinIO / Garage',
+        driverCapabilities: {
+          directPresignedUrls: true,
+          multipartUpload: true,
+        },
         encryptionKeySource: 'SESSION_SECRET',
         capabilities,
         nodeCounts: {
@@ -349,6 +180,7 @@ export function PreviewApp() {
       }
       const created: StorageNodePublicDTO = {
         nodeId,
+        qualifiedNodeId: `s3:${nodeId}`,
         label: String(input.label ?? nodeId),
         endpoint: String(input.endpoint ?? ''),
         region: String(input.region ?? 'auto'),
@@ -361,7 +193,6 @@ export function PreviewApp() {
         createdAt: new Date().toISOString(),
       };
       store.nodes = [...store.nodes, created];
-      store.objectsByNode[nodeId] = [];
       return jsonResponse({ node: created }, 201);
     }
 
@@ -445,7 +276,7 @@ export function PreviewApp() {
       }
     }
 
-    // Cleanup queue
+    // Legacy cleanup queue drain
     if (method === 'GET' && path === '/cleanup-queue') {
       const nowMs = Date.now();
       return jsonResponse({
@@ -463,23 +294,6 @@ export function PreviewApp() {
       );
       const dueIds = new Set(due.map((e) => e.id));
       store.cleanupQueue = store.cleanupQueue.filter((e) => !dueIds.has(e.id));
-      if (due.length > 0) {
-        store.jobs = [
-          {
-            id: String(store.nextId++),
-            jobType: 'CLEANUP',
-            clubId: null,
-            sourceNodeId: null,
-            targetNodeId: null,
-            status: 'SUCCEEDED',
-            objectsProcessed: due.length,
-            bytesProcessed: 0,
-            summary: `${due.length} gelöscht, 0 fehlgeschlagen, ${store.cleanupQueue.length} verbleibend.`,
-            createdAt: new Date().toISOString(),
-          },
-          ...store.jobs,
-        ];
-      }
       return jsonResponse({
         processed: due.length,
         deleted: due.length,
@@ -496,232 +310,59 @@ export function PreviewApp() {
       return jsonResponse({ removed: true });
     }
 
-    // Clubs storage (Preview shortcut)
-    if (method === 'GET' && path === '/clubs') {
-      return jsonResponse({ clubs: [...store.clubs] });
-    }
-
-    // Globale Standard-Quota-Policy (Issue #1)
-    if (method === 'GET' && path === '/quota-policy') {
-      return jsonResponse({
-        defaultQuotaBytes: store.defaultQuotaBytes,
-        defaultSoftLimitPercent: store.defaultSoftLimitPercent,
-        explicitUnlimitedClubIds: [...store.explicitUnlimitedClubIds],
-        updatedAt: new Date().toISOString(),
-      });
-    }
-
-    if (method === 'PUT' && path === '/quota-policy') {
-      const nextBytes = Number(body.defaultQuotaBytes);
-      if (!Number.isFinite(nextBytes) || nextBytes <= 0) {
-        return jsonResponse({ fehler: 'Standard-Quota muss größer als 0 sein.' }, 400);
-      }
-      store.defaultQuotaBytes = Math.floor(nextBytes);
-      store.defaultSoftLimitPercent = Math.max(
-        50,
-        Math.min(99, Math.floor(Number(body.defaultSoftLimitPercent ?? 90)))
-      );
-      return jsonResponse({
-        defaultQuotaBytes: store.defaultQuotaBytes,
-        defaultSoftLimitPercent: store.defaultSoftLimitPercent,
-        explicitUnlimitedClubIds: [...store.explicitUnlimitedClubIds],
-        updatedAt: new Date().toISOString(),
-      });
-    }
-
-    if (method === 'POST' && path === '/quota-policy/apply-defaults') {
-      const ids = Array.isArray(body.clubIds) ? body.clubIds.map(String) : [];
-      const explicitSet = new Set(store.explicitUnlimitedClubIds);
-      const appliedClubIds: string[] = [];
-      let skippedCount = 0;
-
-      for (const id of ids) {
-        const club = store.clubs.find((c) => c.id === id);
-        if (!club || (club.speicher.quotaBytes !== null && body.force !== true) || (explicitSet.has(id) && body.force !== true)) {
-          skippedCount += 1;
-          continue;
-        }
-        club.speicher = computeStorageStatus({
-          nodeId: club.speicher.nodeId,
-          quotaBytes: store.defaultQuotaBytes,
-          usedBytes: club.speicher.usedBytes,
-          softLimitPercent: store.defaultSoftLimitPercent,
-        });
-        store.explicitUnlimitedClubIds = store.explicitUnlimitedClubIds.filter((x) => x !== id);
-        appliedClubIds.push(id);
-      }
-      return jsonResponse({
-        appliedCount: appliedClubIds.length,
-        skippedCount,
-        defaultQuotaBytes: store.defaultQuotaBytes,
-        defaultSoftLimitPercent: store.defaultSoftLimitPercent,
-        appliedClubIds,
-      });
-    }
-
-    // Update Club Quota
-    const quotaMatch = path.match(/^\/clubs\/([^/]+)\/quota$/);
-    if (method === 'PUT' && quotaMatch) {
-      const clubId = decodeURIComponent(quotaMatch[1]);
-      const club = store.clubs.find((c) => c.id === clubId);
-      if (!club) return jsonResponse({ fehler: 'Verein nicht gefunden.' }, 404);
-      const quotaBytes =
-        body.quotaBytes === null || body.quotaBytes === undefined ? null : Number(body.quotaBytes);
-      const softLimitPercent = Number(body.softLimitPercent ?? club.speicher.softLimitPercent);
-      const explicitUnlimited = quotaBytes === null && body.explicitUnlimited !== false;
-      const nextSpeicher = computeStorageStatus({
-        nodeId: club.speicher.nodeId,
-        quotaBytes,
-        usedBytes: club.speicher.usedBytes,
-        softLimitPercent,
-      });
-      club.speicher = nextSpeicher;
-      store.explicitUnlimitedClubIds = explicitUnlimited
-        ? Array.from(new Set([...store.explicitUnlimitedClubIds, clubId]))
-        : store.explicitUnlimitedClubIds.filter((x) => x !== clubId);
-      return jsonResponse({ clubId, speicher: nextSpeicher, explicitUnlimited });
-    }
-
-    // Reconcile Club Usage
-    const reconcileMatch = path.match(/^\/clubs\/([^/]+)\/reconcile$/);
-    if (method === 'POST' && reconcileMatch) {
-      const clubId = decodeURIComponent(reconcileMatch[1]);
-      const club = store.clubs.find((c) => c.id === clubId);
-      if (!club) return jsonResponse({ fehler: 'Verein nicht gefunden.' }, 404);
-      const prefix = `clubs/${clubId}/`;
-      const nodeObjects = (store.objectsByNode[club.speicher.nodeId] ?? []).filter((o) =>
-        o.key.startsWith(prefix)
-      );
-      const exactUsedBytes = nodeObjects.reduce((sum, o) => sum + o.size, 0);
-      const previousUsedBytes = club.speicher.usedBytes;
-      const deltaBytes = exactUsedBytes - previousUsedBytes;
-      club.speicher = computeStorageStatus({
-        nodeId: club.speicher.nodeId,
-        quotaBytes: club.speicher.quotaBytes,
-        usedBytes: exactUsedBytes,
-        softLimitPercent: club.speicher.softLimitPercent,
-      });
-      store.jobs = [
-        {
-          id: String(store.nextId++),
-          jobType: 'RECONCILE',
-          clubId,
-          sourceNodeId: club.speicher.nodeId,
-          targetNodeId: null,
-          status: 'SUCCEEDED',
-          objectsProcessed: nodeObjects.length,
-          bytesProcessed: exactUsedBytes,
-          summary: `${nodeObjects.length} Objekte unter ${prefix} gezählt (Delta ${deltaBytes >= 0 ? '+' : ''}${deltaBytes} Bytes).`,
-          createdAt: new Date().toISOString(),
-        },
-        ...store.jobs,
-      ];
-      return jsonResponse({
-        clubId,
-        nodeId: club.speicher.nodeId,
-        prefix,
-        objectCount: nodeObjects.length,
-        exactUsedBytes,
-        previousUsedBytes,
-        deltaBytes,
-        speicher: club.speicher,
-        finishedAt: new Date().toISOString(),
-      });
-    }
-
-    // Migrate Club Node
-    const migrateMatch = path.match(/^\/clubs\/([^/]+)\/migrate$/);
-    if (method === 'POST' && migrateMatch) {
-      const clubId = decodeURIComponent(migrateMatch[1]);
-      const club = store.clubs.find((c) => c.id === clubId);
-      if (!club) return jsonResponse({ fehler: 'Verein nicht gefunden.' }, 404);
-      const targetNodeId = String(body.targetNodeId ?? '').trim();
-      const targetNode = store.nodes.find((n) => n.nodeId === targetNodeId);
-      if (!targetNode || targetNode.status !== 'ACTIVE') {
-        return jsonResponse({ fehler: 'Ziel-Node muss aktiv sein.' }, 409);
-      }
-      const sourceNodeId = club.speicher.nodeId;
-      if (sourceNodeId === targetNodeId) {
-        return jsonResponse({ fehler: 'Verein nutzt diesen Node bereits.' }, 409);
-      }
-      const cleanupDelayMinutes = Math.max(0, Number(body.cleanupDelayMinutes ?? 60));
-      const prefix = `clubs/${clubId}/`;
-      const sourceObjs = (store.objectsByNode[sourceNodeId] ?? []).filter((o) =>
-        o.key.startsWith(prefix)
-      );
-      store.objectsByNode[targetNodeId] = [
-        ...(store.objectsByNode[targetNodeId] ?? []).filter((o) => !o.key.startsWith(prefix)),
-        ...sourceObjs.map((o) => ({ ...o })),
-      ];
-      const totalBytesCopied = sourceObjs.reduce((sum, o) => sum + o.size, 0);
-      club.speicher = computeStorageStatus({
-        nodeId: targetNodeId,
-        quotaBytes: club.speicher.quotaBytes,
-        usedBytes: totalBytesCopied,
-        softLimitPercent: club.speicher.softLimitPercent,
-      });
-
-      const nextRetryAt = new Date(Date.now() + cleanupDelayMinutes * 60_000).toISOString();
-      for (const obj of sourceObjs) {
-        store.cleanupQueue.push({
-          id: String(store.nextId++),
-          nodeId: sourceNodeId,
-          objectKey: obj.key,
-          attempts: 0,
-          lastError: `Migriert nach ${targetNodeId} (Club ${clubId})`,
-          nextRetryAt,
-          createdAt: new Date().toISOString(),
-          isDue: cleanupDelayMinutes === 0,
-        });
-      }
-
-      store.jobs = [
-        {
-          id: String(store.nextId++),
-          jobType: 'MIGRATE',
-          clubId,
-          sourceNodeId,
-          targetNodeId,
-          status: 'SUCCEEDED',
-          objectsProcessed: sourceObjs.length,
-          bytesProcessed: totalBytesCopied,
-          summary: `${sourceObjs.length} Objekte verifiziert von ${sourceNodeId} nach ${targetNodeId} migriert; Cleanup in ${cleanupDelayMinutes} Min.`,
-          createdAt: new Date().toISOString(),
-        },
-        ...store.jobs,
-      ];
-
-      return jsonResponse({
-        clubId,
-        sourceNodeId,
-        targetNodeId,
-        prefix,
-        objectsCopied: sourceObjs.length,
-        objectsVerified: sourceObjs.length,
-        totalBytesCopied,
-        queuedForCleanup: sourceObjs.length,
-        cleanupDelayMinutes,
-        speicher: club.speicher,
-        finishedAt: new Date().toISOString(),
-      });
-    }
-
-    // Job runs
-    if (method === 'GET' && path === '/jobs') {
-      return jsonResponse({ jobs: [...store.jobs] });
-    }
-
     return jsonResponse({ fehler: `Route nicht gefunden: ${method} ${path}` }, 404);
   }, []);
 
+  const runDriverListNodes = () => {
+    const descriptors: StorageDriverNodeDescriptor[] = storeRef.current.nodes.map((n) => ({
+      driverId: 's3',
+      nodeId: n.nodeId,
+      qualifiedNodeId: `s3:${n.nodeId}`,
+      label: n.label,
+      status: n.status,
+      isDefault: n.isDefault,
+      endpoint: n.endpoint,
+      region: n.region,
+      bucket: n.bucket,
+    }));
+    setDriverOutput(
+      JSON.stringify(
+        {
+          call: 'storageDriver.listNodes()',
+          driverId: 's3',
+          capabilities: { directPresignedUrls: true, multipartUpload: true },
+          result: descriptors,
+        },
+        null,
+        2
+      )
+    );
+  };
+
+  const runDriverHealthCheck = async () => {
+    const bareId = selectedProbeNode.replace(/^s3:/, '');
+    const res = await apiFetch(`/nodes/${encodeURIComponent(bareId)}/health`, { method: 'POST' });
+    const data = await res.json();
+    setDriverOutput(
+      JSON.stringify(
+        {
+          call: `storageDriver.healthCheck("${selectedProbeNode}")`,
+          result: {
+            ok: Boolean(data.ok),
+            nachricht: data.nachricht ?? data.fehler,
+            latencyMs: data.latencyMs,
+          },
+        },
+        null,
+        2
+      )
+    );
+  };
+
   const SettingsPanel = plugin.SettingsPanel;
-  const panels = useMemo(
-    () => plugin.manifest.navigation.settingsPanels ?? [],
-    []
-  );
 
   return (
-    <div className="min-h-screen bg-sl-canvas text-sl-primary flex flex-col">
+    <div className="flex min-h-screen flex-col bg-sl-canvas text-sl-primary">
       {/* Top Bar — 3-Zone Contract */}
       <header className="flex items-center justify-between gap-8 border-b border-sl-border bg-sl-topbar px-6 py-3.5">
         <span className="font-display text-base font-bold tracking-tight text-sl-heading whitespace-nowrap shrink-0">
@@ -731,25 +372,21 @@ export function PreviewApp() {
         <nav className="flex items-center gap-6 text-xs font-medium text-sl-muted">
           <button
             type="button"
-            onClick={() => setActivePanelId('storage-nodes')}
+            onClick={() => setActiveTab('storage-nodes')}
             className={`transition-colors whitespace-nowrap shrink-0 ${
-              activePanelId === 'storage-nodes'
-                ? 'text-sl-heading'
-                : 'hover:text-sl-primary'
+              activeTab === 'storage-nodes' ? 'text-sl-heading' : 'hover:text-sl-primary'
             }`}
           >
-            Storage-Nodes (S3)
+            S3-Storage-Nodes
           </button>
           <button
             type="button"
-            onClick={() => setActivePanelId('storage-quotas')}
+            onClick={() => setActiveTab('driver-console')}
             className={`transition-colors whitespace-nowrap shrink-0 ${
-              activePanelId === 'storage-quotas'
-                ? 'text-sl-heading'
-                : 'hover:text-sl-primary'
+              activeTab === 'driver-console' ? 'text-sl-heading' : 'hover:text-sl-primary'
             }`}
           >
-            Speicher-Quotas
+            Driver-Testkonsole (s3)
           </button>
         </nav>
 
@@ -764,62 +401,65 @@ export function PreviewApp() {
         </div>
       </header>
 
-      {/* Workspace Canvas: SidelineOS System Admin Sidebar + Main Viewport */}
+      {/* Workspace Canvas */}
       <div className="flex flex-1 flex-col md:flex-row">
         <aside className="w-full border-b border-sl-border bg-sl-topbar/60 p-4 md:w-64 md:shrink-0 md:border-b-0 md:border-r">
           <div className="space-y-6">
             <div>
-              <div className="px-2.5 text-xs font-semibold text-sl-muted">
-                Infrastruktur
-              </div>
+              <div className="px-2.5 text-xs font-semibold text-sl-muted">Infrastruktur</div>
               <div className="mt-2 space-y-1">
-                {panels.map((p) => {
-                  const active = activePanelId === p.id;
-                  const Icon = p.id === 'storage-quotas' ? Layers : HardDrive;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() =>
-                        setActivePanelId(
-                          p.id === 'storage-quotas' ? 'storage-quotas' : 'storage-nodes'
-                        )
-                      }
-                      className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
-                        active
-                          ? 'bg-sl-elevated text-sl-heading'
-                          : 'text-sl-muted hover:bg-sl-surface hover:text-sl-primary'
-                      }`}
-                    >
-                      <Icon
-                        className={`h-3.5 w-3.5 shrink-0 ${
-                          active ? 'text-sl-accent' : 'text-sl-subtle'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{p.label}</span>
-                    </button>
-                  );
-                })}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('storage-nodes')}
+                  className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
+                    activeTab === 'storage-nodes'
+                      ? 'bg-sl-elevated text-sl-heading'
+                      : 'text-sl-muted hover:bg-sl-surface hover:text-sl-primary'
+                  }`}
+                >
+                  <HardDrive
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      activeTab === 'storage-nodes' ? 'text-sl-accent' : 'text-sl-subtle'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">S3-Storage-Nodes</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('driver-console')}
+                  className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
+                    activeTab === 'driver-console'
+                      ? 'bg-sl-elevated text-sl-heading'
+                      : 'text-sl-muted hover:bg-sl-surface hover:text-sl-primary'
+                  }`}
+                >
+                  <Terminal
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      activeTab === 'driver-console' ? 'text-sl-accent' : 'text-sl-subtle'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">Driver-Testkonsole</span>
+                </button>
               </div>
             </div>
 
-            <div className="border-t border-sl-border pt-4 px-2.5 space-y-1.5 text-[11px] text-sl-muted">
+            <div className="space-y-1.5 border-t border-sl-border px-2.5 pt-4 text-[11px] text-sl-muted">
               <div className="font-mono text-sl-primary">{plugin.manifest.id}</div>
               <div>
                 v{plugin.manifest.version} · SDK {plugin.manifest.sdkVersion}
               </div>
-              <div className="text-sl-subtle">
-                /admin/system/{activePanelId}
-              </div>
+              <div className="font-mono text-sl-subtle">storage:driver · driverId=s3</div>
             </div>
           </div>
         </aside>
 
         <main className="flex-1 overflow-x-hidden p-6 lg:p-8">
-          {SettingsPanel && (
+          {activeTab === 'storage-nodes' && SettingsPanel ? (
             <SettingsPanel
-              panelId={activePanelId}
+              panelId="storage-nodes"
               target="system"
               club={null}
               team={null}
@@ -828,6 +468,58 @@ export function PreviewApp() {
               apiFetch={apiFetch}
               onContextRefresh={async () => {}}
             />
+          ) : (
+            <div className="w-full max-w-4xl space-y-6">
+              <header className="border-b border-sl-border pb-4">
+                <h1 className="font-display text-xl font-semibold text-sl-heading">
+                  StorageDriverAdapter Live-Testkonsole (`driverId: s3`)
+                </h1>
+                <p className="mt-1.5 text-sm text-sl-muted">
+                  Simuliert die Abfragen, die das Basis-Plugin <span className="font-mono text-sl-primary">SidelineOS-storage</span> über <span className="font-mono text-sl-primary">ctx.coreAdmin.storageDrivers</span> an diesen S3-Driver richtet.
+                </p>
+              </header>
+
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border border-sl-border bg-sl-surface p-4">
+                <button
+                  type="button"
+                  onClick={runDriverListNodes}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-sl-accent px-3.5 py-2 text-xs font-semibold text-sl-accent-contrast transition-colors hover:bg-sl-accent-hover whitespace-nowrap shrink-0"
+                >
+                  <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>listNodes() ausführen</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={selectedProbeNode}
+                    onChange={(e) => setSelectedProbeNode(e.target.value)}
+                    aria-label="Node für Health-Check wählen"
+                    className="rounded-md border border-sl-border bg-sl-canvas px-3 py-2 font-mono text-xs text-sl-heading"
+                  >
+                    {storeRef.current.nodes.map((n) => (
+                      <option key={n.nodeId} value={`s3:${n.nodeId}`}>
+                        s3:{n.nodeId}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void runDriverHealthCheck()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-sl-border bg-sl-elevated/60 px-3.5 py-2 text-xs font-medium text-sl-primary transition-colors hover:bg-sl-elevated whitespace-nowrap shrink-0"
+                  >
+                    <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>healthCheck() testen</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-sl-border bg-sl-surface p-4">
+                <div className="mb-2 text-xs font-medium text-sl-muted">Driver-Antwort (JSON)</div>
+                <pre className="max-h-96 overflow-auto rounded border border-sl-border bg-sl-canvas p-4 font-mono text-xs leading-relaxed text-sl-primary">
+                  {driverOutput || '// Wähle listNodes() oder healthCheck(), um den StorageDriverAdapter zu testen.'}
+                </pre>
+              </div>
+            </div>
           )}
         </main>
       </div>

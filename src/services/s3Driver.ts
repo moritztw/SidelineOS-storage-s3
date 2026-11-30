@@ -1,18 +1,24 @@
 import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
+  UploadPartCommand,
 } from '@aws-sdk/client-s3';
-import type { PluginDbScope } from '@sidelineos/plugin-sdk';
-import type { StorageNodeRow } from '../types/storage';
 import type {
+  PluginDbScope,
   StorageDriverAdapter,
   StorageDriverNodeDescriptor,
   StorageDriverObjectMeta,
-} from './driverContract';
+  StorageMultipartPartRef,
+} from '@sidelineos/plugin-sdk';
+import type { StorageNodeRow } from '../types/storage';
 import type { S3StorageProviderManager } from './s3Provider';
-import { normalizeEtag, validateObjectKey } from './validation';
+import { clampPresignExpires, normalizeEtag, validateObjectKey } from './validation';
 
 function stripDriverPrefix(rawNodeId?: string): string | undefined {
   if (!rawNodeId) return undefined;
@@ -63,15 +69,21 @@ function isNotFoundError(err: unknown): boolean {
 }
 
 /**
- * Erzeugt den `StorageDriverAdapter` (`driverId: 's3'`) auf Basis des bestehenden
- * `S3StorageProviderManager`. Ermöglicht nahtloses Andocken an `SidelineOS-storage`
- * ohne S3-Spezifika in die übergeordnete Speicher-Orchestrierung zu leaken (Issue #2).
+ * Erzeugt den offiziellen SDK-v2.0-`StorageDriverAdapter` (`driverId: 's3'`) für
+ * `SidelineOS-storage` und `SidelineOS-core` (`storage:driver`).
+ *
+ * Implementiert alle 7 Pflicht-Datenhandling-Methoden sowie alle 6 optionalen
+ * Direkt-Transfer-Operationen (Presigned URLs & Multipart) inklusive `s3:`-Präfix-Normalisierung.
  */
 export function createS3StorageDriver(
   providerManager: S3StorageProviderManager,
-  getDbScope: () => PluginDbScope | null
+  getDbScope?: () => PluginDbScope | null
 ): StorageDriverAdapter {
-  const legacyAdapter = providerManager.createAdapter();
+  const resolveDb = async (): Promise<PluginDbScope | undefined> => {
+    const explicit = getDbScope?.();
+    if (explicit) return explicit;
+    return (await providerManager.resolveDbScope()) ?? undefined;
+  };
 
   return {
     driverId: 's3',
@@ -82,7 +94,7 @@ export function createS3StorageDriver(
     },
 
     listNodes: async (): Promise<StorageDriverNodeDescriptor[]> => {
-      const db = getDbScope();
+      const db = await resolveDb();
       if (!db) {
         if (providerManager.hasEnvFallbackConfigured()) {
           const cfg = await providerManager.resolveNodeConfig('default');
@@ -123,10 +135,8 @@ export function createS3StorageDriver(
     },
 
     healthCheck: async (nodeId?: string) => {
-      const result = await providerManager.checkNodeHealth(
-        stripDriverPrefix(nodeId),
-        getDbScope() ?? undefined
-      );
+      const db = await resolveDb();
+      const result = await providerManager.checkNodeHealth(stripDriverPrefix(nodeId), db);
       return {
         ok: result.ok,
         nachricht: result.nachricht,
@@ -136,9 +146,10 @@ export function createS3StorageDriver(
 
     statObject: async ({ nodeId, key }): Promise<StorageDriverObjectMeta | null> => {
       const cleanKey = validateObjectKey(key);
+      const db = await resolveDb();
       const { client, config } = await providerManager.resolveClientAndConfig(
         stripDriverPrefix(nodeId),
-        getDbScope() ?? undefined
+        db
       );
       try {
         const head = await client.send(
@@ -170,9 +181,10 @@ export function createS3StorageDriver(
       if (cleanPrefix.includes('..') || cleanPrefix.includes('\\')) {
         throw new Error('Ungültiger Objekt-Präfix.');
       }
+      const db = await resolveDb();
       const { client, config } = await providerManager.resolveClientAndConfig(
         stripDriverPrefix(nodeId),
-        getDbScope() ?? undefined
+        db
       );
       const res = await client.send(
         new ListObjectsV2Command({
@@ -207,9 +219,10 @@ export function createS3StorageDriver(
 
     readObjectStream: async ({ nodeId, key }) => {
       const cleanKey = validateObjectKey(key);
+      const db = await resolveDb();
       const { client, config } = await providerManager.resolveClientAndConfig(
         stripDriverPrefix(nodeId),
-        getDbScope() ?? undefined
+        db
       );
       const res = await client.send(
         new GetObjectCommand({
@@ -228,13 +241,13 @@ export function createS3StorageDriver(
 
     writeObjectStream: async ({ nodeId, key, body, contentType }) => {
       const cleanKey = validateObjectKey(key);
+      const db = await resolveDb();
       const { client, config } = await providerManager.resolveClientAndConfig(
         stripDriverPrefix(nodeId),
-        getDbScope() ?? undefined
+        db
       );
-      if (config.status !== 'ACTIVE') {
-        throw new Error(`Storage-Node "${config.nodeId}" ist nicht ACTIVE (${config.status}).`);
-      }
+      providerManager.assertWriteAllowed(config, 'upload');
+
       const res = await client.send(
         new PutObjectCommand({
           Bucket: config.bucket,
@@ -250,53 +263,156 @@ export function createS3StorageDriver(
       };
     },
 
-    deleteObject: ({ nodeId, key }) =>
-      legacyAdapter.deleteObject({ nodeId: stripDriverPrefix(nodeId) ?? 'default', key }),
+    deleteObject: async ({ nodeId, key }) => {
+      const cleanKey = validateObjectKey(key);
+      const db = await resolveDb();
+      const { client, config } = await providerManager.resolveClientAndConfig(
+        stripDriverPrefix(nodeId),
+        db
+      );
+      providerManager.assertWriteAllowed(config, 'delete');
 
-    presignUpload: ({ nodeId, key, contentType, expiresInSeconds }) =>
-      legacyAdapter.presignUpload({
-        nodeId: stripDriverPrefix(nodeId) ?? 'default',
-        key,
-        contentType,
-        expiresInSeconds,
-      }),
+      try {
+        await client.send(
+          new DeleteObjectCommand({
+            Bucket: config.bucket,
+            Key: cleanKey,
+          })
+        );
+      } catch (err) {
+        if (isNotFoundError(err)) {
+          return;
+        }
+        // Transiente Fehler werden an SidelineOS-storage weitergereicht,
+        // damit die zentrale Cleanup-Queue das Retry-Backoff übernimmt.
+        throw err;
+      }
+    },
 
-    presignDownload: ({ nodeId, key, expiresInSeconds }) =>
-      legacyAdapter.presignDownload({
-        nodeId: stripDriverPrefix(nodeId) ?? 'default',
-        key,
-        expiresInSeconds,
-      }),
+    presignUpload: async ({ nodeId, key, contentType, expiresInSeconds }) => {
+      const cleanKey = validateObjectKey(key);
+      const expiresIn = clampPresignExpires(expiresInSeconds);
+      const db = await resolveDb();
+      const { client, config } = await providerManager.resolveClientAndConfig(
+        stripDriverPrefix(nodeId),
+        db
+      );
+      providerManager.assertWriteAllowed(config, 'upload');
 
-    initiateMultipartUpload: ({ nodeId, key, contentType }) =>
-      legacyAdapter.initiateMultipartUpload({
-        nodeId: stripDriverPrefix(nodeId) ?? 'default',
-        key,
-        contentType,
-      }),
+      const command = new PutObjectCommand({
+        Bucket: config.bucket,
+        Key: cleanKey,
+        ...(contentType ? { ContentType: contentType } : {}),
+      });
+      const url = await providerManager.presignFn(client, command, { expiresIn });
+      return { url, key: cleanKey, expiresIn };
+    },
 
-    presignMultipartPart: ({ nodeId, key, uploadId, partNumber, expiresInSeconds }) =>
-      legacyAdapter.presignMultipartPart({
-        nodeId: stripDriverPrefix(nodeId) ?? 'default',
-        key,
-        uploadId,
-        partNumber,
-        expiresInSeconds,
-      }),
+    presignDownload: async ({ nodeId, key, expiresInSeconds }) => {
+      const cleanKey = validateObjectKey(key);
+      const expiresIn = clampPresignExpires(expiresInSeconds);
+      const db = await resolveDb();
+      const { client, config } = await providerManager.resolveClientAndConfig(
+        stripDriverPrefix(nodeId),
+        db
+      );
 
-    completeMultipartUpload: ({ nodeId, key, uploadId, parts }) =>
-      legacyAdapter.completeMultipartUpload({
-        nodeId: stripDriverPrefix(nodeId) ?? 'default',
-        key,
-        uploadId,
-        parts,
-      }),
+      const command = new GetObjectCommand({
+        Bucket: config.bucket,
+        Key: cleanKey,
+      });
+      const url = await providerManager.presignFn(client, command, { expiresIn });
+      return { url, key: cleanKey, expiresIn };
+    },
 
-    abortMultipartUpload: ({ nodeId, key, uploadId }) =>
-      legacyAdapter.abortMultipartUpload({
-        nodeId: stripDriverPrefix(nodeId) ?? 'default',
-        key,
-        uploadId,
-      }),
+    initiateMultipartUpload: async ({ nodeId, key, contentType }) => {
+      const cleanKey = validateObjectKey(key);
+      const db = await resolveDb();
+      const { client, config } = await providerManager.resolveClientAndConfig(
+        stripDriverPrefix(nodeId),
+        db
+      );
+      providerManager.assertWriteAllowed(config, 'upload');
+
+      const res = await client.send(
+        new CreateMultipartUploadCommand({
+          Bucket: config.bucket,
+          Key: cleanKey,
+          ...(contentType ? { ContentType: contentType } : {}),
+        })
+      );
+      if (!res?.UploadId) {
+        throw new Error(`S3-Node "${config.nodeId}" lieferte keine UploadId zurück.`);
+      }
+      return { uploadId: String(res.UploadId), key: cleanKey };
+    },
+
+    presignMultipartPart: async ({ nodeId, key, uploadId, partNumber, expiresInSeconds }) => {
+      const cleanKey = validateObjectKey(key);
+      const expiresIn = clampPresignExpires(expiresInSeconds);
+      const db = await resolveDb();
+      const { client, config } = await providerManager.resolveClientAndConfig(
+        stripDriverPrefix(nodeId),
+        db
+      );
+      providerManager.assertWriteAllowed(config, 'upload');
+
+      const command = new UploadPartCommand({
+        Bucket: config.bucket,
+        Key: cleanKey,
+        UploadId: uploadId,
+        PartNumber: partNumber,
+      });
+      const url = await providerManager.presignFn(client, command, { expiresIn });
+      return { url, key: cleanKey, partNumber, expiresIn };
+    },
+
+    completeMultipartUpload: async ({ nodeId, key, uploadId, parts }) => {
+      const cleanKey = validateObjectKey(key);
+      const db = await resolveDb();
+      const { client, config } = await providerManager.resolveClientAndConfig(
+        stripDriverPrefix(nodeId),
+        db
+      );
+      providerManager.assertWriteAllowed(config, 'upload');
+
+      const sortedParts = [...parts]
+        .sort((a: StorageMultipartPartRef, b: StorageMultipartPartRef) => a.partNumber - b.partNumber)
+        .map((part) => ({
+          PartNumber: part.partNumber,
+          ETag: part.etag,
+        }));
+
+      const res = await client.send(
+        new CompleteMultipartUploadCommand({
+          Bucket: config.bucket,
+          Key: cleanKey,
+          UploadId: uploadId,
+          MultipartUpload: { Parts: sortedParts },
+        })
+      );
+
+      return {
+        key: cleanKey,
+        ...(res?.ETag ? { etag: String(res.ETag) } : {}),
+        ...(res?.Location ? { location: String(res.Location) } : {}),
+      };
+    },
+
+    abortMultipartUpload: async ({ nodeId, key, uploadId }) => {
+      const cleanKey = validateObjectKey(key);
+      const db = await resolveDb();
+      const { client, config } = await providerManager.resolveClientAndConfig(
+        stripDriverPrefix(nodeId),
+        db
+      );
+      await client.send(
+        new AbortMultipartUploadCommand({
+          Bucket: config.bucket,
+          Key: cleanKey,
+          UploadId: uploadId,
+        })
+      );
+    },
   };
 }

@@ -45,6 +45,7 @@ declare module '@sidelineos/plugin-sdk' {
 
   export type PrivilegiertePluginPermission =
     | 'storage:provider'
+    | 'storage:driver'
     | 'core:org-manage'
     | 'core:users-manage'
     | 'core:plugins-manage'
@@ -206,6 +207,101 @@ declare module '@sidelineos/plugin-sdk' {
     healthCheck?(nodeId?: string): Promise<{ ok: boolean; nachricht: string }>;
   }
 
+  export type StorageDriverNodeStatus = 'ACTIVE' | 'DRAINING' | 'READONLY';
+
+  export interface StorageDriverCapabilities {
+    directPresignedUrls: boolean;
+    multipartUpload: boolean;
+  }
+
+  export interface StorageDriverNodeDescriptor {
+    driverId: string;
+    nodeId: string;
+    qualifiedNodeId: string;
+    label: string;
+    status: StorageDriverNodeStatus;
+    isDefault: boolean;
+    endpoint?: string;
+    region?: string;
+    bucket?: string;
+  }
+
+  export interface StorageDriverObjectMeta {
+    key: string;
+    size: number;
+    etag?: string;
+    contentType?: string;
+    lastModified?: string;
+  }
+
+  export interface StorageDriverListObjectsResult {
+    objects: StorageDriverObjectMeta[];
+    nextCursor?: string;
+    isTruncated: boolean;
+  }
+
+  export interface StorageDriverAdapter {
+    readonly driverId: string;
+    readonly label: string;
+    readonly capabilities: StorageDriverCapabilities;
+
+    listNodes(): Promise<StorageDriverNodeDescriptor[]>;
+    healthCheck(nodeId?: string): Promise<{ ok: boolean; nachricht: string; latencyMs?: number }>;
+    statObject(params: { nodeId: string; key: string }): Promise<StorageDriverObjectMeta | null>;
+    listObjects(params: {
+      nodeId: string;
+      prefix: string;
+      cursor?: string;
+      limit?: number;
+    }): Promise<StorageDriverListObjectsResult>;
+    readObjectStream(params: {
+      nodeId: string;
+      key: string;
+    }): Promise<{ body: Uint8Array; contentType?: string; size: number; etag?: string }>;
+    writeObjectStream(params: {
+      nodeId: string;
+      key: string;
+      body: Uint8Array;
+      contentType?: string;
+    }): Promise<{ key: string; size: number; etag?: string }>;
+    deleteObject(params: { nodeId: string; key: string }): Promise<void>;
+
+    presignUpload?(params: {
+      nodeId: string;
+      key: string;
+      contentType?: string;
+      expiresInSeconds: number;
+    }): Promise<{ url: string; key: string; expiresIn: number }>;
+    presignDownload?(params: {
+      nodeId: string;
+      key: string;
+      expiresInSeconds: number;
+    }): Promise<{ url: string; key: string; expiresIn: number }>;
+    initiateMultipartUpload?(params: {
+      nodeId: string;
+      key: string;
+      contentType?: string;
+    }): Promise<{ uploadId: string; key: string }>;
+    presignMultipartPart?(params: {
+      nodeId: string;
+      key: string;
+      uploadId: string;
+      partNumber: number;
+      expiresInSeconds: number;
+    }): Promise<{ url: string; key: string; partNumber: number; expiresIn: number }>;
+    completeMultipartUpload?(params: {
+      nodeId: string;
+      key: string;
+      uploadId: string;
+      parts: StorageMultipartPartRef[];
+    }): Promise<{ key: string; etag?: string; location?: string }>;
+    abortMultipartUpload?(params: {
+      nodeId: string;
+      key: string;
+      uploadId: string;
+    }): Promise<void>;
+  }
+
   export interface PluginCoreOrgScope {
     listClubs(): Promise<ClubKontext[]>;
   }
@@ -316,6 +412,7 @@ declare module '@sidelineos/plugin-sdk' {
     manifest: PluginManifest;
     migrations?: PluginSqlMigration[];
     storageProvider?: StorageProviderAdapter;
+    storageDriver?: StorageDriverAdapter;
     handleRequest?: (
       req: PluginBackendAnfrage,
       ctx: PluginBackendKontext

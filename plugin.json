@@ -1,8 +1,8 @@
 {
   "id": "storage-s3",
-  "name": "S3 & Multi-Node Storage",
-  "kurzbeschreibung": "Bindet S3-, R2-, MinIO- und Garage-Nodes an, verwaltet Club-Quotas und Cleanup-Jobs.",
-  "version": "1.0.0",
+  "name": "S3 Storage Driver",
+  "kurzbeschreibung": "Bindet AWS S3-, Cloudflare R2-, MinIO- und Garage-Nodes als Storage-Driver für SidelineOS-storage an.",
+  "version": "2.0.0",
   "sdkVersion": "2.0",
   "minCoreVersion": "0.2.0",
   "author": "moritztw",
@@ -11,9 +11,7 @@
   "permissions": [
     "db:plugin-schema",
     "ui:system-panel",
-    "storage:provider",
-    "core:storage-quota-manage",
-    "core:storage-nodes-manage"
+    "storage:driver"
   ],
   "navigation": {
     "surface": "system",
@@ -23,15 +21,8 @@
         "id": "storage-nodes",
         "target": "system",
         "group": "Infrastruktur",
-        "label": "Storage-Nodes (S3)",
+        "label": "S3-Storage-Nodes",
         "routeSegment": "storage-nodes"
-      },
-      {
-        "id": "storage-quotas",
-        "target": "system",
-        "group": "Infrastruktur",
-        "label": "Speicher-Quotas",
-        "routeSegment": "storage-quotas"
       }
     ]
   }

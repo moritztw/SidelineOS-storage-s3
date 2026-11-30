@@ -1,32 +1,13 @@
-import {
-  AbortMultipartUploadCommand,
-  CompleteMultipartUploadCommand,
-  CreateMultipartUploadCommand,
-  DeleteObjectCommand,
-  GetObjectCommand,
-  HeadBucketCommand,
-  PutObjectCommand,
-  S3Client,
-  UploadPartCommand,
-} from '@aws-sdk/client-s3';
+import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import type {
-  PluginDbScope,
-  StorageMultipartPartRef,
-  StorageProviderAdapter,
-} from '@sidelineos/plugin-sdk';
+import type { PluginDbScope } from '@sidelineos/plugin-sdk';
 import type {
   NodeHealthCheckResult,
   ResolvedStorageNodeConfig,
   StorageNodeRow,
 } from '../types/storage';
 import { decryptSecret, type CryptoEnv } from './crypto';
-import {
-  StorageValidationError,
-  clampPresignExpires,
-  validateEndpointUrl,
-  validateObjectKey,
-} from './validation';
+import { StorageValidationError, validateEndpointUrl } from './validation';
 
 export interface S3ClientLike {
   send(command: unknown): Promise<any>;
@@ -87,27 +68,16 @@ function buildConfigFingerprint(cfg: ResolvedStorageNodeConfig): string {
   ].join('|');
 }
 
-function isObjectNotFoundError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
-  return (
-    e.name === 'NoSuchKey' ||
-    e.name === 'NotFound' ||
-    e.Code === 'NoSuchKey' ||
-    e.$metadata?.httpStatusCode === 404
-  );
-}
-
 /**
  * Verwaltet den internen `Map<string, S3Client>`-Cache pro `nodeId`,
- * entschlüsselt Zugangsdaten nur im Arbeitsspeicher und implementiert
- * den `StorageProviderAdapter` für den Core-`StorageBroker` (Blueprint §4).
+ * entschlüsselt Zugangsdaten nur im Arbeitsspeicher und stellt die
+ * Node-Auflösung für den `StorageDriverAdapter` (`driverId: 's3'`) bereit.
  */
 export class S3StorageProviderManager {
   private readonly clientCache = new Map<string, CachedClientEntry>();
   private readonly env: CryptoEnv & Record<string, string | undefined>;
   private readonly clientFactory: S3ClientFactory;
-  private readonly presignFn: PresignFn;
+  readonly presignFn: PresignFn;
   private dbScope: PluginDbScope | null = null;
   private lazyPgPool: any = null;
   private lazyPgAttempted = false;
@@ -123,7 +93,7 @@ export class S3StorageProviderManager {
     this.dbScope = db;
   }
 
-  /** Invalidiert den zwischengespeicherten S3Client eines Nodes sofort (Blueprint §4). */
+  /** Invalidiert den zwischengespeicherten S3Client eines Nodes sofort. */
   invalidateClient(nodeId: string): void {
     const existing = this.clientCache.get(nodeId);
     if (existing) {
@@ -174,10 +144,10 @@ export class S3StorageProviderManager {
   }
 
   /**
-   * Stellt sicher, dass `storageProvider` auch bei einem Kaltstart vor dem ersten
+   * Stellt sicher, dass `storageDriver` auch bei einem Kaltstart vor dem ersten
    * Admin-Request auf `plugin_storage_s3` zugreifen kann (sofern `DATABASE_URL` gesetzt ist).
    */
-  private async resolveDbScope(): Promise<PluginDbScope | null> {
+  async resolveDbScope(): Promise<PluginDbScope | null> {
     if (this.dbScope) return this.dbScope;
     const databaseUrl = this.env.DATABASE_URL?.trim();
     if (!databaseUrl || this.lazyPgAttempted) return null;
@@ -235,15 +205,15 @@ export class S3StorageProviderManager {
 
   /**
    * Löst eine `nodeId` aus `plugin_storage_s3.storage_nodes` auf.
-   * Wenn `nodeId` `'default'` oder leer ist und keine explizite Zeile `'default'`
-   * existiert, wird auf den mit `is_default = TRUE` markierten Node oder auf ENV zurückgefallen.
+   * Akzeptiert auch `s3:`-qualifizierte Node-IDs (z. B. `s3:garage-eu-1`).
    */
   async resolveNodeConfig(
     requestedNodeId?: string,
     explicitDb?: PluginDbScope
   ): Promise<ResolvedStorageNodeConfig> {
     const db = explicitDb ?? (await this.resolveDbScope());
-    const targetId = requestedNodeId?.trim().toLowerCase() || 'default';
+    const rawTrimmed = requestedNodeId?.trim().toLowerCase() || 'default';
+    const targetId = rawTrimmed.startsWith('s3:') ? rawTrimmed.slice(3) || 'default' : rawTrimmed;
 
     if (db) {
       const exact = await db.query<StorageNodeRow>(
@@ -284,10 +254,6 @@ export class S3StorageProviderManager {
     );
   }
 
-  /**
-   * Liefert den gecachten `S3Client` für einen aufgelösten Node und aktualisiert
-   * den Cache automatisch, falls sich Konfiguration oder Status geändert haben.
-   */
   getOrCreateClient(cfg: ResolvedStorageNodeConfig): S3ClientLike {
     const fingerprint = buildConfigFingerprint(cfg);
     const cached = this.clientCache.get(cfg.nodeId);
@@ -311,7 +277,7 @@ export class S3StorageProviderManager {
     return { client, config };
   }
 
-  private assertWriteAllowed(config: ResolvedStorageNodeConfig, operation: 'upload' | 'delete'): void {
+  assertWriteAllowed(config: ResolvedStorageNodeConfig, operation: 'upload' | 'delete'): void {
     if (config.status === 'READONLY') {
       throw new StorageValidationError(
         `Storage-Node "${config.nodeId}" ist im READONLY-Modus. Schreib- und Löschvorgänge sind gesperrt.`,
@@ -326,31 +292,6 @@ export class S3StorageProviderManager {
         409
       );
     }
-  }
-
-  /**
-   * Stellt ein Objekt in `plugin_storage_s3.cleanup_queue` ein (z. B. nach transientem
-   * S3-Löschfehler oder verzögert nach einer Multi-Node-Migration).
-   */
-  async enqueueCleanup(params: {
-    nodeId: string;
-    objectKey: string;
-    lastError?: string | null;
-    delaySeconds?: number;
-    db?: PluginDbScope;
-  }): Promise<boolean> {
-    const db = params.db ?? (await this.resolveDbScope());
-    if (!db) return false;
-
-    const delaySeconds = Math.max(0, Math.floor(params.delaySeconds ?? 60));
-    const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString();
-
-    await db.query(
-      `INSERT INTO cleanup_queue (node_id, object_key, attempts, last_error, next_retry_at)
-       VALUES ($1, $2, 0, $3, $4)`,
-      [params.nodeId, params.objectKey, params.lastError ?? null, nextRetryAt]
-    );
-    return true;
   }
 
   async checkNodeHealth(
@@ -373,160 +314,14 @@ export class S3StorageProviderManager {
     } catch (err) {
       const latencyMs = Math.max(0, Date.now() - startedAt);
       const message = err instanceof Error ? err.message : String(err);
+      const cleanId = nodeId?.trim().replace(/^s3:/i, '') || 'default';
       return {
-        nodeId: nodeId?.trim() || 'default',
+        nodeId: cleanId,
         ok: false,
-        nachricht: `Verbindung zu Node "${nodeId?.trim() || 'default'}" fehlgeschlagen: ${message}`,
+        nachricht: `Verbindung zu Node "${cleanId}" fehlgeschlagen: ${message}`,
         latencyMs,
         checkedAt,
       };
     }
-  }
-
-  /**
-   * Erzeugt den SDK-v2.0-konformen `StorageProviderAdapter` für den Core-`StorageBroker`.
-   */
-  createAdapter(): StorageProviderAdapter {
-    return {
-      providerId: 'storage-s3',
-      label: 'S3 & Multi-Node Storage',
-
-      presignUpload: async ({ nodeId, key, contentType, expiresInSeconds }) => {
-        const cleanKey = validateObjectKey(key);
-        const expiresIn = clampPresignExpires(expiresInSeconds);
-        const { client, config } = await this.resolveClientAndConfig(nodeId);
-        this.assertWriteAllowed(config, 'upload');
-
-        const command = new PutObjectCommand({
-          Bucket: config.bucket,
-          Key: cleanKey,
-          ...(contentType ? { ContentType: contentType } : {}),
-        });
-        const url = await this.presignFn(client, command, { expiresIn });
-        return { url, key: cleanKey, expiresIn };
-      },
-
-      presignDownload: async ({ nodeId, key, expiresInSeconds }) => {
-        const cleanKey = validateObjectKey(key);
-        const expiresIn = clampPresignExpires(expiresInSeconds);
-        const { client, config } = await this.resolveClientAndConfig(nodeId);
-
-        const command = new GetObjectCommand({
-          Bucket: config.bucket,
-          Key: cleanKey,
-        });
-        const url = await this.presignFn(client, command, { expiresIn });
-        return { url, key: cleanKey, expiresIn };
-      },
-
-      initiateMultipartUpload: async ({ nodeId, key, contentType }) => {
-        const cleanKey = validateObjectKey(key);
-        const { client, config } = await this.resolveClientAndConfig(nodeId);
-        this.assertWriteAllowed(config, 'upload');
-
-        const res = await client.send(
-          new CreateMultipartUploadCommand({
-            Bucket: config.bucket,
-            Key: cleanKey,
-            ...(contentType ? { ContentType: contentType } : {}),
-          })
-        );
-        if (!res?.UploadId) {
-          throw new Error(`S3-Node "${config.nodeId}" lieferte keine UploadId zurück.`);
-        }
-        return { uploadId: String(res.UploadId), key: cleanKey };
-      },
-
-      presignMultipartPart: async ({ nodeId, key, uploadId, partNumber, expiresInSeconds }) => {
-        const cleanKey = validateObjectKey(key);
-        const expiresIn = clampPresignExpires(expiresInSeconds);
-        const { client, config } = await this.resolveClientAndConfig(nodeId);
-        this.assertWriteAllowed(config, 'upload');
-
-        const command = new UploadPartCommand({
-          Bucket: config.bucket,
-          Key: cleanKey,
-          UploadId: uploadId,
-          PartNumber: partNumber,
-        });
-        const url = await this.presignFn(client, command, { expiresIn });
-        return { url, key: cleanKey, partNumber, expiresIn };
-      },
-
-      completeMultipartUpload: async ({ nodeId, key, uploadId, parts }) => {
-        const cleanKey = validateObjectKey(key);
-        const { client, config } = await this.resolveClientAndConfig(nodeId);
-        this.assertWriteAllowed(config, 'upload');
-
-        const sortedParts = [...parts]
-          .sort((a: StorageMultipartPartRef, b: StorageMultipartPartRef) => a.partNumber - b.partNumber)
-          .map((part) => ({
-            PartNumber: part.partNumber,
-            ETag: part.etag,
-          }));
-
-        const res = await client.send(
-          new CompleteMultipartUploadCommand({
-            Bucket: config.bucket,
-            Key: cleanKey,
-            UploadId: uploadId,
-            MultipartUpload: { Parts: sortedParts },
-          })
-        );
-
-        return {
-          key: cleanKey,
-          ...(res?.ETag ? { etag: String(res.ETag) } : {}),
-          ...(res?.Location ? { location: String(res.Location) } : {}),
-        };
-      },
-
-      abortMultipartUpload: async ({ nodeId, key, uploadId }) => {
-        const cleanKey = validateObjectKey(key);
-        const { client, config } = await this.resolveClientAndConfig(nodeId);
-        await client.send(
-          new AbortMultipartUploadCommand({
-            Bucket: config.bucket,
-            Key: cleanKey,
-            UploadId: uploadId,
-          })
-        );
-      },
-
-      deleteObject: async ({ nodeId, key }) => {
-        const cleanKey = validateObjectKey(key);
-        const { client, config } = await this.resolveClientAndConfig(nodeId);
-        this.assertWriteAllowed(config, 'delete');
-
-        try {
-          await client.send(
-            new DeleteObjectCommand({
-              Bucket: config.bucket,
-              Key: cleanKey,
-            })
-          );
-        } catch (err) {
-          if (isObjectNotFoundError(err)) {
-            return;
-          }
-          // Blueprint §4: Bei transientem S3-Fehler automatischer Eintrag in cleanup_queue
-          const errMessage = err instanceof Error ? err.message : String(err);
-          const queued = await this.enqueueCleanup({
-            nodeId: config.nodeId,
-            objectKey: cleanKey,
-            lastError: errMessage.slice(0, 500),
-            delaySeconds: 60,
-          });
-          if (!queued) {
-            throw err;
-          }
-        }
-      },
-
-      healthCheck: async (nodeId?: string) => {
-        const result = await this.checkNodeHealth(nodeId);
-        return { ok: result.ok, nachricht: result.nachricht };
-      },
-    };
   }
 }

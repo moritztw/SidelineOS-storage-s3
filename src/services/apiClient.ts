@@ -1,17 +1,10 @@
-import type { ClubSpeicherStatus } from '@sidelineos/plugin-sdk';
 import type {
-  ApplyDefaultQuotaResult,
   CleanupProcessResult,
   CleanupQueueEntryDTO,
-  ClubStorageOverviewDTO,
-  MigrateClubNodeResult,
   NodeHealthCheckResult,
   PluginStatusDTO,
-  ReconcileClubUsageResult,
-  StorageJobRunDTO,
   StorageNodePublicDTO,
   StorageNodeUpsertInput,
-  StorageQuotaPolicyDTO,
 } from '../types/storage';
 
 export type ApiFetchFn = (subPfad: string, init?: RequestInit) => Promise<Response>;
@@ -150,98 +143,6 @@ export function createStorageApiClient(apiFetch: ApiFetchFn) {
       await request<{ removed: boolean }>(`/cleanup-queue/${encodeURIComponent(entryId)}`, {
         method: 'DELETE',
       });
-    },
-
-    /**
-     * Lädt die Metadaten-only Vereins-Speicherübersicht (#21–#24).
-     * Im Core-Betrieb über `/api/v2/admin/system/clubs-storage` (Sysadmin-Route),
-     * in der Standalone-Preview direkt über `apiFetch('/clubs')`.
-     */
-    listClubsStorage: async (): Promise<ClubStorageOverviewDTO[]> => {
-      try {
-        const pluginRes = await apiFetch('/clubs');
-        if (pluginRes.ok) {
-          const payload = (await pluginRes.json()) as { clubs?: ClubStorageOverviewDTO[] };
-          if (Array.isArray(payload.clubs)) {
-            return payload.clubs;
-          }
-        }
-      } catch {
-        // Fallback auf Core-System-Route
-      }
-
-      const coreRes = await fetch('/api/v2/admin/system/clubs-storage', {
-        credentials: 'include',
-      });
-      const data = await parseResponse<{ clubs: ClubStorageOverviewDTO[] }>(coreRes);
-      return data.clubs ?? [];
-    },
-
-    getQuotaPolicy: () => request<StorageQuotaPolicyDTO>('/quota-policy'),
-
-    updateQuotaPolicy: (params: {
-      defaultQuotaBytes: number;
-      defaultSoftLimitPercent: number;
-    }) =>
-      request<StorageQuotaPolicyDTO>('/quota-policy', {
-        method: 'PUT',
-        body: JSON.stringify(params),
-      }),
-
-    applyDefaultQuota: (clubIds: string[], force = false) =>
-      request<ApplyDefaultQuotaResult>('/quota-policy/apply-defaults', {
-        method: 'POST',
-        body: JSON.stringify({ clubIds, force }),
-      }),
-
-    setClubQuota: async (
-      clubId: string,
-      params: { quotaBytes: number | null; softLimitPercent: number; explicitUnlimited?: boolean }
-    ): Promise<ClubSpeicherStatus> => {
-      const data = await request<{ speicher: ClubSpeicherStatus }>(
-        `/clubs/${encodeURIComponent(clubId)}/quota`,
-        {
-          method: 'PUT',
-          body: JSON.stringify(params),
-        }
-      );
-      return data.speicher;
-    },
-
-    reconcileClubUsage: (clubId: string, nodeId?: string) =>
-      request<ReconcileClubUsageResult>(`/clubs/${encodeURIComponent(clubId)}/reconcile`, {
-        method: 'POST',
-        body: JSON.stringify(nodeId ? { nodeId } : {}),
-      }),
-
-    assignClubNodeDirect: async (
-      clubId: string,
-      nodeId: string
-    ): Promise<ClubSpeicherStatus> => {
-      const data = await request<{ speicher: ClubSpeicherStatus }>(
-        `/clubs/${encodeURIComponent(clubId)}/node`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ nodeId }),
-        }
-      );
-      return data.speicher;
-    },
-
-    migrateClubNode: (
-      clubId: string,
-      params: { targetNodeId: string; cleanupDelayMinutes: number }
-    ) =>
-      request<MigrateClubNodeResult>(`/clubs/${encodeURIComponent(clubId)}/migrate`, {
-        method: 'POST',
-        body: JSON.stringify(params),
-      }),
-
-    listJobRuns: async (limit = 20): Promise<StorageJobRunDTO[]> => {
-      const data = await request<{ jobs: StorageJobRunDTO[] }>(
-        `/jobs?limit=${encodeURIComponent(String(limit))}`
-      );
-      return data.jobs ?? [];
     },
   };
 }

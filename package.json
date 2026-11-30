@@ -1,8 +1,8 @@
 {
   "name": "sidelineos-storage-s3",
   "private": true,
-  "version": "1.0.0",
-  "description": "Eigenständiges S3-, R2-, MinIO- & Garage-Multi-Node-Storage-Systemplugin für SidelineOS-Core v0.2.0 (SDK v2.0).",
+  "version": "2.0.0",
+  "description": "S3-, R2-, MinIO- & Garage-Storage-Driver-Plugin für SidelineOS-Core v0.2.0 und SidelineOS-storage (SDK v2.0).",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",

@@ -4,47 +4,31 @@ import type {
   PluginBackendKontext,
   PrivilegiertePluginPermission,
   SidelineBackendPlugin,
+  StorageDriverAdapter,
 } from '@sidelineos/plugin-sdk';
 import sql001 from '../migrations/001_storage_s3_schema.sql';
 import sql002 from '../migrations/002_storage_quota_policies.sql';
 import { manifest } from './manifest';
 import { detectEncryptionKeySource, type CryptoEnv } from './services/crypto';
-import type { StorageDriverAdapter } from './services/driverContract';
 import { createS3StorageDriver } from './services/s3Driver';
 import {
   S3StorageProviderManager,
   type StorageProviderManagerOptions,
 } from './services/s3Provider';
 import {
-  applyDefaultQuotaToClubs,
   createStorageNode,
   deleteStorageNode,
-  getQuotaPolicy,
   listCleanupQueue,
-  listRecentJobRuns,
   listStorageNodes,
-  migrateClubBetweenNodes,
   processCleanupQueue,
-  reconcileClubStorageUsage,
   removeCleanupQueueEntry,
-  setClubExplicitUnlimited,
   setDefaultStorageNode,
-  updateQuotaPolicy,
   updateStorageNode,
 } from './services/storageOperations';
-import {
-  StorageValidationError,
-  validateClubId,
-  validateNodeId,
-  validateQuotaParams,
-} from './services/validation';
+import { StorageValidationError, validateNodeId } from './services/validation';
 import type { PluginStatusDTO } from './types/storage';
 
-const REQUIRED_PRIVILEGED_CAPS: readonly PrivilegiertePluginPermission[] = [
-  'storage:provider',
-  'core:storage-quota-manage',
-  'core:storage-nodes-manage',
-];
+const REQUIRED_PRIVILEGED_CAPS: readonly PrivilegiertePluginPermission[] = ['storage:driver'];
 
 function normalizePath(rawPath: string): string {
   const trimmed = (rawPath || '/').trim().replace(/\/+$/, '');
@@ -64,7 +48,7 @@ function errorResponse(err: unknown): PluginBackendAntwort {
       body: { fehler: err.message, code: err.code },
     };
   }
-  const message = err instanceof Error ? err.message : 'Unerwarteter Fehler im S3-Storage-Plugin.';
+  const message = err instanceof Error ? err.message : 'Unerwarteter Fehler im S3-Storage-Driver.';
   return {
     status: 500,
     body: { fehler: message, code: 'STORAGE_S3_ERROR' },
@@ -72,8 +56,10 @@ function errorResponse(err: unknown): PluginBackendAntwort {
 }
 
 /**
- * Factory für das `storage-s3` Backend-Plugin (erleichtert Testbarkeit mit
- * injizierbarem S3Client & isoliertem State).
+ * Factory für das reine `storage-s3` Storage-Driver-Backend-Plugin (`v2.0.0`).
+ * Exportiert ausschließlich `storageDriver: StorageDriverAdapter` (`driverId: 's3'`)
+ * und stellt die S3-Node-Administration sowie einen Drain-Endpunkt für etwaige
+ * Legacy-Einträge in `plugin_storage_s3.cleanup_queue` bereit.
  */
 export function createStorageS3BackendPlugin(
   options: StorageProviderManagerOptions = {}
@@ -83,7 +69,6 @@ export function createStorageS3BackendPlugin(
 } {
   const env = (options.env ?? process.env) as CryptoEnv & Record<string, string | undefined>;
   const providerManager = new S3StorageProviderManager({ ...options, env });
-  const storageProvider = providerManager.createAdapter();
   let lastBoundDb: PluginBackendKontext['db'] | null = null;
   const storageDriver = createS3StorageDriver(providerManager, () => lastBoundDb);
 
@@ -91,7 +76,6 @@ export function createStorageS3BackendPlugin(
     req: PluginBackendAnfrage,
     ctx: PluginBackendKontext
   ): Promise<PluginBackendAntwort> => {
-    // Isolierten DB-Scope auch für StorageProviderAdapter & StorageDriverAdapter binden
     lastBoundDb = ctx.db;
     providerManager.bindDbScope(ctx.db);
 
@@ -109,20 +93,22 @@ export function createStorageS3BackendPlugin(
     const path = normalizePath(req.path);
 
     try {
-      // ---- Status & Capability-Diagnose ----
+      // ---- Status & Driver-Capability-Diagnose ----
       if (method === 'GET' && (path === '/' || path === '/status')) {
         const [nodes, queue] = await Promise.all([
           listStorageNodes(ctx.db, env),
           listCleanupQueue(ctx.db, 500),
         ]);
-        const capabilities = {} as Record<PrivilegiertePluginPermission, boolean>;
+        const capabilities: Partial<Record<PrivilegiertePluginPermission, boolean>> = {};
         for (const cap of REQUIRED_PRIVILEGED_CAPS) {
           capabilities[cap] = ctx.hasApprovedCapability(cap);
         }
         const status: PluginStatusDTO = {
           pluginId: manifest.id,
           version: manifest.version,
-          providerId: storageProvider.providerId,
+          driverId: storageDriver.driverId,
+          driverLabel: storageDriver.label,
+          driverCapabilities: storageDriver.capabilities,
           encryptionKeySource: detectEncryptionKeySource(env),
           capabilities,
           nodeCounts: {
@@ -139,7 +125,7 @@ export function createStorageS3BackendPlugin(
         return { status: 200, body: status };
       }
 
-      // ---- Storage-Nodes CRUD & Health-Check (#22) ----
+      // ---- S3-Storage-Nodes CRUD & Health-Check ----
       if (method === 'GET' && path === '/nodes') {
         const nodes = await listStorageNodes(ctx.db, env);
         return { status: 200, body: { nodes } };
@@ -177,7 +163,7 @@ export function createStorageS3BackendPlugin(
         }
       }
 
-      // ---- Cleanup-Queue (#24) ----
+      // ---- Legacy-Cleanup-Queue Drain (v1.x-Altbestand) ----
       if (method === 'GET' && path === '/cleanup-queue') {
         const limit = parseOptionalInt(req.query?.limit, 100);
         const entries = await listCleanupQueue(ctx.db, limit);
@@ -208,170 +194,6 @@ export function createStorageS3BackendPlugin(
         return { status: 200, body: { removed: true } };
       }
 
-      // ---- Globale Standard-Quota-Policy (Issue #1) ----
-      if (method === 'GET' && path === '/quota-policy') {
-        const policy = await getQuotaPolicy(ctx.db);
-        return { status: 200, body: policy };
-      }
-
-      if (method === 'PUT' && path === '/quota-policy') {
-        const policy = await updateQuotaPolicy(ctx.db, req.body);
-        return { status: 200, body: policy };
-      }
-
-      if (method === 'POST' && path === '/quota-policy/apply-defaults') {
-        if (!ctx.hasApprovedCapability('core:storage-quota-manage') || !ctx.coreAdmin?.storageQuota) {
-          return {
-            status: 403,
-            body: {
-              fehler:
-                'Capability "core:storage-quota-manage" muss im Notfall-Admin freigegeben werden.',
-              code: 'CAPABILITY_REQUIRED',
-            },
-          };
-        }
-        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-          string,
-          unknown
-        >;
-        const clubIds = Array.isArray(body.clubIds)
-          ? body.clubIds.map((id) => String(id))
-          : [];
-        const result = await applyDefaultQuotaToClubs({
-          clubIds,
-          force: body.force === true,
-          db: ctx.db,
-          coreAdmin: ctx.coreAdmin,
-        });
-        return { status: 200, body: result };
-      }
-
-      // ---- Club-Quotas (#21), Verbrauchsabgleich (#24) & Node-Migration (#22) ----
-      const clubQuotaMatch = path.match(/^\/clubs\/([^/]+)\/quota$/);
-      if (method === 'PUT' && clubQuotaMatch) {
-        if (!ctx.hasApprovedCapability('core:storage-quota-manage') || !ctx.coreAdmin?.storageQuota) {
-          return {
-            status: 403,
-            body: {
-              fehler:
-                'Capability "core:storage-quota-manage" muss im Notfall-Admin freigegeben werden.',
-              code: 'CAPABILITY_REQUIRED',
-            },
-          };
-        }
-        const clubId = validateClubId(decodeURIComponent(clubQuotaMatch[1]));
-        const params = validateQuotaParams(req.body);
-        const speicher = await ctx.coreAdmin.storageQuota.setClubQuota(clubId, {
-          quotaBytes: params.quotaBytes,
-          softLimitPercent: params.softLimitPercent,
-        });
-        if (!speicher) {
-          return { status: 404, body: { fehler: `Verein "${clubId}" nicht gefunden.` } };
-        }
-        await setClubExplicitUnlimited(ctx.db, clubId, params.explicitUnlimited);
-        return {
-          status: 200,
-          body: { clubId, speicher, explicitUnlimited: params.explicitUnlimited },
-        };
-      }
-
-      const clubReconcileMatch = path.match(/^\/clubs\/([^/]+)\/reconcile$/);
-      if (method === 'POST' && clubReconcileMatch) {
-        if (!ctx.hasApprovedCapability('core:storage-quota-manage') || !ctx.coreAdmin?.storageQuota) {
-          return {
-            status: 403,
-            body: {
-              fehler:
-                'Capability "core:storage-quota-manage" muss im Notfall-Admin freigegeben werden.',
-              code: 'CAPABILITY_REQUIRED',
-            },
-          };
-        }
-        const clubId = decodeURIComponent(clubReconcileMatch[1]);
-        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-          string,
-          unknown
-        >;
-        const result = await reconcileClubStorageUsage({
-          clubId,
-          nodeIdOverride: typeof body.nodeId === 'string' && body.nodeId.trim() ? body.nodeId : undefined,
-          db: ctx.db,
-          providerManager,
-          coreAdmin: ctx.coreAdmin,
-        });
-        return { status: 200, body: result };
-      }
-
-      const clubNodeMatch = path.match(/^\/clubs\/([^/]+)\/node$/);
-      if (method === 'PUT' && clubNodeMatch) {
-        if (!ctx.hasApprovedCapability('core:storage-nodes-manage') || !ctx.coreAdmin?.storageNodes) {
-          return {
-            status: 403,
-            body: {
-              fehler:
-                'Capability "core:storage-nodes-manage" muss im Notfall-Admin freigegeben werden.',
-              code: 'CAPABILITY_REQUIRED',
-            },
-          };
-        }
-        const clubId = validateClubId(decodeURIComponent(clubNodeMatch[1]));
-        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-          string,
-          unknown
-        >;
-        const targetNodeId = validateNodeId(body.nodeId);
-        // Sicherstellen, dass der Ziel-Node existiert und aktiv ist
-        const cfg = await providerManager.resolveNodeConfig(targetNodeId, ctx.db);
-        if (cfg.status !== 'ACTIVE') {
-          return {
-            status: 409,
-            body: {
-              fehler: `Node "${cfg.nodeId}" hat Status ${cfg.status} und kann nicht zugewiesen werden.`,
-            },
-          };
-        }
-        const speicher = await ctx.coreAdmin.storageNodes.assignClubNode(clubId, cfg.nodeId);
-        if (!speicher) {
-          return { status: 404, body: { fehler: `Verein "${clubId}" nicht gefunden.` } };
-        }
-        return { status: 200, body: { clubId, speicher } };
-      }
-
-      const clubMigrateMatch = path.match(/^\/clubs\/([^/]+)\/migrate$/);
-      if (method === 'POST' && clubMigrateMatch) {
-        if (!ctx.hasApprovedCapability('core:storage-nodes-manage') || !ctx.coreAdmin?.storageNodes) {
-          return {
-            status: 403,
-            body: {
-              fehler:
-                'Capability "core:storage-nodes-manage" muss im Notfall-Admin freigegeben werden.',
-              code: 'CAPABILITY_REQUIRED',
-            },
-          };
-        }
-        const clubId = decodeURIComponent(clubMigrateMatch[1]);
-        const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-          string,
-          unknown
-        >;
-        const result = await migrateClubBetweenNodes({
-          clubId,
-          targetNodeId: String(body.targetNodeId ?? ''),
-          cleanupDelayMinutes: parseOptionalInt(body.cleanupDelayMinutes, 60),
-          db: ctx.db,
-          providerManager,
-          coreAdmin: ctx.coreAdmin,
-        });
-        return { status: 200, body: result };
-      }
-
-      // ---- Job-Historie ----
-      if (method === 'GET' && path === '/jobs') {
-        const limit = parseOptionalInt(req.query?.limit, 20);
-        const jobs = await listRecentJobRuns(ctx.db, limit);
-        return { status: 200, body: { jobs } };
-      }
-
       return {
         status: 404,
         body: { fehler: `Unbekannter Endpunkt: ${method} ${path}`, code: 'NOT_FOUND' },
@@ -393,7 +215,6 @@ export function createStorageS3BackendPlugin(
         sql: sql002,
       },
     ],
-    storageProvider,
     storageDriver,
     handleRequest,
     providerManager,

@@ -1,6 +1,10 @@
-import type { ClubSpeicherStatus, PrivilegiertePluginPermission } from '@sidelineos/plugin-sdk';
+import type {
+  PrivilegiertePluginPermission,
+  StorageDriverCapabilities,
+  StorageDriverNodeStatus,
+} from '@sidelineos/plugin-sdk';
 
-export type StorageNodeStatus = 'ACTIVE' | 'DRAINING' | 'READONLY';
+export type StorageNodeStatus = StorageDriverNodeStatus;
 
 export type StorageProviderPresetId = 'aws-s3' | 'cloudflare-r2' | 'minio' | 'garage' | 'custom';
 
@@ -19,9 +23,10 @@ export interface StorageNodeRow {
   created_at: string | Date;
 }
 
-/** Öffentliches DTO ohne Klartext-Zugangsdaten (Blueprint §6). */
+/** Öffentliches DTO ohne Klartext-Zugangsdaten. */
 export interface StorageNodePublicDTO {
   nodeId: string;
+  qualifiedNodeId: string;
   label: string;
   endpoint: string;
   region: string;
@@ -34,7 +39,7 @@ export interface StorageNodePublicDTO {
   createdAt: string;
 }
 
-/** Eingabe zum Anlegen oder Bearbeiten eines Storage-Nodes. */
+/** Eingabe zum Anlegen oder Bearbeiten eines S3-Storage-Nodes. */
 export interface StorageNodeUpsertInput {
   nodeId: string;
   label: string;
@@ -70,6 +75,7 @@ export interface NodeHealthCheckResult {
   checkedAt: string;
 }
 
+/** Legacy-Cleanup-Queue (v1.x-Altbestand zum kontrollierten Abarbeiten). */
 export interface CleanupQueueEntryRow {
   id: string | number;
   node_id: string;
@@ -99,71 +105,14 @@ export interface CleanupProcessResult {
   errors: Array<{ id: string; nodeId: string; objectKey: string; error: string }>;
 }
 
-export interface ClubStorageOverviewDTO {
-  id: string;
-  slug: string;
-  name: string;
-  speicher: ClubSpeicherStatus;
-}
-
-export interface ReconcileClubUsageResult {
-  clubId: string;
-  nodeId: string;
-  prefix: string;
-  objectCount: number;
-  exactUsedBytes: number;
-  previousUsedBytes: number | null;
-  deltaBytes: number | null;
-  speicher: ClubSpeicherStatus;
-  finishedAt: string;
-}
-
-export interface MigrateClubNodeResult {
-  clubId: string;
-  sourceNodeId: string;
-  targetNodeId: string;
-  prefix: string;
-  objectsCopied: number;
-  objectsVerified: number;
-  totalBytesCopied: number;
-  queuedForCleanup: number;
-  cleanupDelayMinutes: number;
-  speicher: ClubSpeicherStatus;
-  finishedAt: string;
-}
-
-export interface StorageJobRunRow {
-  id: string | number;
-  job_type: 'RECONCILE' | 'MIGRATE' | 'CLEANUP';
-  club_id: string | null;
-  source_node_id: string | null;
-  target_node_id: string | null;
-  status: 'SUCCEEDED' | 'FAILED';
-  objects_processed: number;
-  bytes_processed: string | number;
-  summary: string;
-  created_at: string | Date;
-}
-
-export interface StorageJobRunDTO {
-  id: string;
-  jobType: 'RECONCILE' | 'MIGRATE' | 'CLEANUP';
-  clubId: string | null;
-  sourceNodeId: string | null;
-  targetNodeId: string | null;
-  status: 'SUCCEEDED' | 'FAILED';
-  objectsProcessed: number;
-  bytesProcessed: number;
-  summary: string;
-  createdAt: string;
-}
-
 export interface PluginStatusDTO {
   pluginId: string;
   version: string;
-  providerId: string;
+  driverId: string;
+  driverLabel: string;
+  driverCapabilities: StorageDriverCapabilities;
   encryptionKeySource: 'STORAGE_ENCRYPTION_KEY' | 'SESSION_SECRET' | 'EPHEMERAL_FALLBACK';
-  capabilities: Record<PrivilegiertePluginPermission, boolean>;
+  capabilities: Partial<Record<PrivilegiertePluginPermission, boolean>>;
   nodeCounts: {
     total: number;
     active: number;
@@ -174,32 +123,4 @@ export interface PluginStatusDTO {
   pendingCleanupCount: number;
   dueCleanupCount: number;
   envFallbackConfigured: boolean;
-}
-
-export interface StorageQuotaPolicyRow {
-  id: number;
-  default_quota_bytes: string | number;
-  default_soft_limit_percent: number;
-  updated_at: string | Date;
-}
-
-export interface ClubQuotaOverrideRow {
-  club_id: string;
-  explicit_unlimited: boolean;
-  updated_at: string | Date;
-}
-
-export interface StorageQuotaPolicyDTO {
-  defaultQuotaBytes: number;
-  defaultSoftLimitPercent: number;
-  explicitUnlimitedClubIds: string[];
-  updatedAt: string;
-}
-
-export interface ApplyDefaultQuotaResult {
-  appliedCount: number;
-  skippedCount: number;
-  defaultQuotaBytes: number;
-  defaultSoftLimitPercent: number;
-  appliedClubIds: string[];
 }

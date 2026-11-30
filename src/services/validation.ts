@@ -1,7 +1,6 @@
 import type { StorageNodeStatus, StorageNodeUpsertInput } from '../types/storage';
 
 const NODE_ID_REGEX = /^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$/;
-const CLUB_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const BUCKET_NAME_REGEX = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 const REGION_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 const VALID_STATUSES: ReadonlySet<StorageNodeStatus> = new Set([
@@ -43,17 +42,6 @@ export function validateNodeId(raw: unknown): string {
       'Ungültige nodeId. Erlaubt sind 3–48 Zeichen aus Kleinbuchstaben, Ziffern und Bindestrichen (z. B. "default", "garage-eu-1").',
       'INVALID_NODE_ID'
     );
-  }
-  return normalized;
-}
-
-export function validateClubId(raw: unknown): string {
-  if (typeof raw !== 'string') {
-    throw new StorageValidationError('clubId fehlt oder ist ungültig.', 'INVALID_CLUB_ID');
-  }
-  const normalized = raw.trim();
-  if (!normalized || normalized.includes('..') || !CLUB_ID_REGEX.test(normalized)) {
-    throw new StorageValidationError('Ungültige clubId.', 'INVALID_CLUB_ID');
   }
   return normalized;
 }
@@ -163,87 +151,6 @@ export function validateObjectKey(raw: unknown): string {
     );
   }
   return normalized;
-}
-
-export function validateQuotaParams(body: unknown): {
-  quotaBytes: number | null;
-  softLimitPercent: number;
-  explicitUnlimited: boolean;
-} {
-  const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-  let quotaBytes: number | null = null;
-
-  if (input.quotaBytes !== null && input.quotaBytes !== undefined && input.quotaBytes !== '') {
-    const parsed = Number(input.quotaBytes);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      throw new StorageValidationError(
-        'quotaBytes muss null (unbegrenzt) oder eine positive Zahl sein.',
-        'INVALID_QUOTA'
-      );
-    }
-    quotaBytes = Math.floor(parsed);
-  } else if (input.quotaMiB !== null && input.quotaMiB !== undefined && input.quotaMiB !== '') {
-    const mib = Number(input.quotaMiB);
-    if (!Number.isFinite(mib) || mib <= 0) {
-      throw new StorageValidationError(
-        'quotaMiB muss größer als 0 sein.',
-        'INVALID_QUOTA'
-      );
-    }
-    quotaBytes = Math.floor(mib * 1024 * 1024);
-  } else if (input.quotaGiB !== null && input.quotaGiB !== undefined && input.quotaGiB !== '') {
-    const gib = Number(input.quotaGiB);
-    if (!Number.isFinite(gib) || gib <= 0) {
-      throw new StorageValidationError(
-        'quotaGiB muss null (unbegrenzt) oder größer als 0 sein.',
-        'INVALID_QUOTA'
-      );
-    }
-    quotaBytes = Math.floor(gib * 1024 * 1024 * 1024);
-  }
-
-  const rawSoft =
-    input.softLimitPercent === undefined || input.softLimitPercent === null || input.softLimitPercent === ''
-      ? 90
-      : Number(input.softLimitPercent);
-
-  if (!Number.isFinite(rawSoft) || rawSoft < 50 || rawSoft > 99) {
-    throw new StorageValidationError(
-      'softLimitPercent muss zwischen 50 und 99 liegen.',
-      'INVALID_SOFT_LIMIT'
-    );
-  }
-
-  const explicitUnlimited = quotaBytes === null && input.explicitUnlimited !== false;
-
-  return {
-    quotaBytes,
-    softLimitPercent: Math.floor(rawSoft),
-    explicitUnlimited,
-  };
-}
-
-export function validateDefaultQuotaPolicyInput(body: unknown): {
-  defaultQuotaBytes: number;
-  defaultSoftLimitPercent: number;
-} {
-  const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-  const parsed = validateQuotaParams({
-    quotaBytes: input.defaultQuotaBytes ?? input.quotaBytes,
-    quotaMiB: input.defaultQuotaMiB ?? input.quotaMiB,
-    quotaGiB: input.defaultQuotaGiB ?? input.quotaGiB,
-    softLimitPercent: input.defaultSoftLimitPercent ?? input.softLimitPercent,
-  });
-  if (parsed.quotaBytes === null || parsed.quotaBytes <= 0) {
-    throw new StorageValidationError(
-      'Die globale Standard-Quota erfordert ein absolutes Limit in MB oder GB (> 0).',
-      'INVALID_DEFAULT_QUOTA'
-    );
-  }
-  return {
-    defaultQuotaBytes: parsed.quotaBytes,
-    defaultSoftLimitPercent: parsed.softLimitPercent,
-  };
 }
 
 export function validateNodeUpsertInput(

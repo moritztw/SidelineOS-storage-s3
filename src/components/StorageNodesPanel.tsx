@@ -3,7 +3,9 @@ import type { UnterstuetzteSprache } from '@sidelineos/plugin-sdk';
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
+  Database,
   Edit3,
   Play,
   Plus,
@@ -123,10 +125,10 @@ export function StorageNodesPanel({
     try {
       if (isEdit) {
         await api.updateNode(input.nodeId, input);
-        setFeedback(`Node "${input.nodeId}" aktualisiert (S3Client-Cache invalidiert).`);
+        setFeedback(`Node "s3:${input.nodeId}" aktualisiert (S3Client-Cache invalidiert).`);
       } else {
         await api.createNode(input);
-        setFeedback(`Node "${input.nodeId}" verschlüsselt gespeichert.`);
+        setFeedback(`Node "s3:${input.nodeId}" verschlüsselt gespeichert.`);
       }
       setModalOpen(false);
       await loadData();
@@ -156,7 +158,7 @@ export function StorageNodesPanel({
     setFeedback(null);
     try {
       await api.setDefaultNode(nodeId);
-      setFeedback(`Node "${nodeId}" ist jetzt der Standard-Storage-Node.`);
+      setFeedback(`Node "s3:${nodeId}" ist jetzt der Standard-Node dieses S3-Drivers.`);
       await loadData();
       await onContextRefresh();
     } catch (err) {
@@ -170,7 +172,7 @@ export function StorageNodesPanel({
     try {
       await api.deleteNode(nodeId);
       setPendingDeleteNodeId(null);
-      setFeedback(`Storage-Node "${nodeId}" entfernt.`);
+      setFeedback(`S3-Storage-Node "${nodeId}" entfernt.`);
       await loadData();
       await onContextRefresh();
     } catch (err) {
@@ -185,7 +187,7 @@ export function StorageNodesPanel({
     try {
       const res = await api.processCleanupQueue({ limit: 50, includeScheduled });
       setFeedback(
-        `Cleanup-Lauf abgeschlossen: ${res.deleted} gelöscht, ${res.failed} fehlgeschlagen, ${res.remaining} verbleibend.`
+        `Legacy-Cleanup abgeschlossen: ${res.deleted} gelöscht, ${res.failed} fehlgeschlagen, ${res.remaining} verbleibend.`
       );
       await loadData();
     } catch (err) {
@@ -239,7 +241,7 @@ export function StorageNodesPanel({
         </div>
       </header>
 
-      {/* Missing Capabilities Warning */}
+      {/* Missing Capability Warning */}
       {missingCapabilities.length > 0 && (
         <div
           role="alert"
@@ -293,20 +295,18 @@ export function StorageNodesPanel({
         <div className="rounded-lg border border-sl-border bg-sl-surface p-4">
           <div className="text-xs text-sl-muted">{t('metricDefaultNode')}</div>
           <div className="mt-2 truncate font-mono text-base font-semibold text-sl-heading">
-            {statusInfo?.defaultNodeId ?? t('noneConfigured')}
+            {statusInfo?.defaultNodeId ? `s3:${statusInfo.defaultNodeId}` : t('noneConfigured')}
           </div>
         </div>
         <div className="rounded-lg border border-sl-border bg-sl-surface p-4">
-          <div className="text-xs text-sl-muted">{t('metricCleanupQueue')}</div>
+          <div className="text-xs text-sl-muted">{t('metricDriverInterface')}</div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono text-2xl font-semibold text-sl-heading tabular-nums">
-              {statusInfo ? statusInfo.pendingCleanupCount : queue.length}
+            <span className="font-mono text-base font-semibold text-sl-heading">
+              {statusInfo?.driverId ?? 's3'}
             </span>
-            {statusInfo && statusInfo.dueCleanupCount > 0 && (
-              <span className="font-mono text-xs text-sl-warning-text tabular-nums">
-                ({statusInfo.dueCleanupCount} {t('dueNow')})
-              </span>
-            )}
+          </div>
+          <div className="mt-0.5 text-[11px] text-sl-muted">
+            {t('driverCapabilitiesSummary')}
           </div>
         </div>
       </div>
@@ -316,7 +316,7 @@ export function StorageNodesPanel({
         {loading && nodes.length === 0 ? (
           <div className="divide-y divide-sl-border p-4">
             {[1, 2, 3].map((idx) => (
-              <div key={idx} className="h-12 animate-pulse bg-sl-elevated/40 my-2 rounded" />
+              <div key={idx} className="my-2 h-12 animate-pulse rounded bg-sl-elevated/40" />
             ))}
           </div>
         ) : nodes.length === 0 ? (
@@ -362,7 +362,7 @@ export function StorageNodesPanel({
                       <td className="px-4 py-3.5 align-top">
                         <div className="flex items-center gap-2">
                           <span className="font-mono font-semibold text-sl-heading">
-                            {node.nodeId}
+                            {node.qualifiedNodeId || `s3:${node.nodeId}`}
                           </span>
                           {node.isDefault && (
                             <span className="text-[11px] font-medium text-sl-accent">
@@ -490,34 +490,52 @@ export function StorageNodesPanel({
         )}
       </section>
 
-      {/* Cleanup Queue Section (#24) */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="max-w-2xl">
-            <h2 className="font-display text-base font-semibold text-sl-heading">
-              {t('cleanupTitle')}
+      {/* Info Notice pointing to central SidelineOS-storage */}
+      <aside className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-sl-border bg-sl-surface px-5 py-4">
+        <div className="flex items-start gap-3 max-w-2xl">
+          <Database className="mt-0.5 h-4 w-4 shrink-0 text-sl-accent" aria-hidden="true" />
+          <div>
+            <h2 className="font-display text-xs font-semibold text-sl-heading">
+              {t('centralStorageNoticeTitle')}
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-sl-muted">
-              {t('cleanupSubtitle')}
+              {t('centralStorageNoticeDesc')}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleProcessCleanup(false)}
-            disabled={processingQueue || queue.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-md border border-sl-border bg-sl-surface px-3.5 py-2 text-xs font-medium text-sl-primary transition-colors hover:bg-sl-elevated disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Play className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{processingQueue ? t('processingCleanup') : t('processCleanupNow')}</span>
-          </button>
         </div>
+        <a
+          href="/admin/system/storage-quotas"
+          className="inline-flex items-center gap-1.5 rounded-md border border-sl-border bg-sl-elevated/50 px-3.5 py-2 text-xs font-medium text-sl-primary transition-colors hover:bg-sl-elevated hover:text-sl-heading whitespace-nowrap shrink-0"
+        >
+          <span>{t('centralStorageNoticeLink')}</span>
+          <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </a>
+      </aside>
 
-        <div className="rounded-lg border border-sl-border bg-sl-surface">
-          {queue.length === 0 ? (
-            <div className="px-6 py-8 text-center text-xs text-sl-muted">
-              {t('emptyCleanup')}
+      {/* Legacy Cleanup Queue Section — nur anzeigen, wenn Alt-Einträge aus v1.x verbleiben */}
+      {queue.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="max-w-2xl">
+              <h2 className="font-display text-base font-semibold text-sl-heading">
+                {t('cleanupTitle')}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-sl-muted">
+                {t('cleanupSubtitle')}
+              </p>
             </div>
-          ) : (
+            <button
+              type="button"
+              onClick={() => void handleProcessCleanup(true)}
+              disabled={processingQueue}
+              className="inline-flex items-center gap-1.5 rounded-md border border-sl-border bg-sl-surface px-3.5 py-2 text-xs font-medium text-sl-primary transition-colors hover:bg-sl-elevated disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{processingQueue ? t('processingCleanup') : t('processCleanupNow')}</span>
+            </button>
+          </div>
+
+          <div className="rounded-lg border border-sl-border bg-sl-surface">
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
@@ -572,9 +590,9 @@ export function StorageNodesPanel({
                 </tbody>
               </table>
             </div>
-          )}
-        </div>
-      </section>
+          </div>
+        </section>
+      )}
 
       <NodeFormModal
         open={modalOpen}
