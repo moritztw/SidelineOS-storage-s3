@@ -38,6 +38,8 @@ const DEFAULT_CLIENT_FACTORY: S3ClientFactory = (cfg) =>
     region: cfg.region || 'auto',
     endpoint: cfg.endpoint,
     forcePathStyle: cfg.forcePathStyle,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
     credentials: {
       accessKeyId: cfg.accessKeyId,
       secretAccessKey: cfg.secretAccessKey,
