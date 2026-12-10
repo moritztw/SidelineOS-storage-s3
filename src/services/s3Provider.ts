@@ -1,12 +1,13 @@
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import type { PluginDbScope } from '@sidelineos/plugin-sdk';
+import type { PluginDbScope, StorageNodeOwnerScope } from '@sidelineos/plugin-sdk';
 import type {
   NodeHealthCheckResult,
   ResolvedStorageNodeConfig,
   StorageNodeRow,
 } from '../types/storage';
 import { decryptSecret, type CryptoEnv } from './crypto';
+import type { DnsLookupFn } from './ssrfGuard';
 import { StorageValidationError, validateEndpointUrl } from './validation';
 
 export interface S3ClientLike {
@@ -31,6 +32,7 @@ export interface StorageProviderManagerOptions {
   env?: CryptoEnv & Record<string, string | undefined>;
   clientFactory?: S3ClientFactory;
   presignFn?: PresignFn;
+  dnsLookup?: DnsLookupFn;
 }
 
 const DEFAULT_CLIENT_FACTORY: S3ClientFactory = (cfg) =>
@@ -60,6 +62,7 @@ function parseBoolEnv(raw: string | undefined, fallback: boolean): boolean {
 function buildConfigFingerprint(cfg: ResolvedStorageNodeConfig): string {
   return [
     cfg.nodeId,
+    cfg.ownerScope,
     cfg.endpoint,
     cfg.region,
     cfg.bucket,
@@ -73,13 +76,14 @@ function buildConfigFingerprint(cfg: ResolvedStorageNodeConfig): string {
 /**
  * Verwaltet den internen `Map<string, S3Client>`-Cache pro `nodeId`,
  * entschlüsselt Zugangsdaten nur im Arbeitsspeicher und stellt die
- * Node-Auflösung für den `StorageDriverAdapter` (`driverId: 's3'`) bereit.
+ * Node-Auflösung für System- sowie BYO-Self-Service-Nodes bereit.
  */
 export class S3StorageProviderManager {
   private readonly clientCache = new Map<string, CachedClientEntry>();
-  private readonly env: CryptoEnv & Record<string, string | undefined>;
+  readonly env: CryptoEnv & Record<string, string | undefined>;
   private readonly clientFactory: S3ClientFactory;
   readonly presignFn: PresignFn;
+  readonly dnsLookup?: DnsLookupFn;
   private dbScope: PluginDbScope | null = null;
   private lazyPgPool: any = null;
   private lazyPgAttempted = false;
@@ -88,11 +92,17 @@ export class S3StorageProviderManager {
     this.env = options.env ?? (process.env as CryptoEnv & Record<string, string | undefined>);
     this.clientFactory = options.clientFactory ?? DEFAULT_CLIENT_FACTORY;
     this.presignFn = options.presignFn ?? DEFAULT_PRESIGN_FN;
+    this.dnsLookup = options.dnsLookup;
   }
 
   /** Bindet den vom Core übergebenen isolierten `PluginDbScope` (`plugin_storage_s3`). */
   bindDbScope(db: PluginDbScope): void {
     this.dbScope = db;
+  }
+
+  /** Erzeugt einen ungecachten, kurzlebigen S3Client (z. B. für BYO-Verbindungstests). */
+  createEphemeralClient(cfg: ResolvedStorageNodeConfig): S3ClientLike {
+    return this.clientFactory(cfg);
   }
 
   /** Invalidiert den zwischengespeicherten S3Client eines Nodes sofort. */
@@ -133,6 +143,7 @@ export class S3StorageProviderManager {
     const endpoint = validateEndpointUrl(this.env.S3_ENDPOINT);
     return {
       nodeId: 'default',
+      ownerScope: 'system',
       label: 'Standard-Node (ENV)',
       endpoint,
       region: this.env.S3_REGION?.trim() || 'auto',
@@ -193,6 +204,7 @@ export class S3StorageProviderManager {
   private rowToResolvedConfig(row: StorageNodeRow): ResolvedStorageNodeConfig {
     return {
       nodeId: row.node_id,
+      ownerScope: (row.owner_scope ?? 'system') as StorageNodeOwnerScope,
       label: row.label,
       endpoint: row.endpoint,
       region: row.region || 'auto',
@@ -207,7 +219,8 @@ export class S3StorageProviderManager {
 
   /**
    * Löst eine `nodeId` aus `plugin_storage_s3.storage_nodes` auf.
-   * Akzeptiert auch `s3:`-qualifizierte Node-IDs (z. B. `s3:garage-eu-1`).
+   * Akzeptiert auch `s3:`-qualifizierte Node-IDs (z. B. `s3:garage-eu-1`, `s3:byo-...`).
+   * Der Default-Fallback greift strikt nur auf `owner_scope = 'system'`.
    */
   async resolveNodeConfig(
     requestedNodeId?: string,
@@ -219,7 +232,7 @@ export class S3StorageProviderManager {
 
     if (db) {
       const exact = await db.query<StorageNodeRow>(
-        `SELECT node_id, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
+        `SELECT node_id, owner_scope, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
                 force_path_style, is_default, status, created_at
            FROM storage_nodes
           WHERE node_id = $1
@@ -232,9 +245,10 @@ export class S3StorageProviderManager {
 
       if (targetId === 'default' || !requestedNodeId) {
         const fallbackDefault = await db.query<StorageNodeRow>(
-          `SELECT node_id, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
+          `SELECT node_id, owner_scope, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
                   force_path_style, is_default, status, created_at
              FROM storage_nodes
+            WHERE owner_scope = 'system'
             ORDER BY is_default DESC, created_at ASC
             LIMIT 1`
         );

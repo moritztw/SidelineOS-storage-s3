@@ -8,12 +8,23 @@ const WOERTERBUCH = {
       'Stellt S3-kompatible Speicher-Nodes über den Storage-Driver „s3“ für SidelineOS-storage bereit. Zugangsdaten werden serverseitig mit AES-256-GCM verschlüsselt.',
 
     // Metrics
-    metricTotalNodes: 'Konfigurierte Nodes',
-    metricActiveNodes: 'Aktive Nodes',
+    metricTotalNodes: 'System-Nodes',
+    metricActiveNodes: 'Aktive System-Nodes',
     metricDefaultNode: 'Standard-Node',
     metricDriverInterface: 'Driver-Schnittstelle',
-    driverCapabilitiesSummary: 'Presigned URLs · Multipart',
+    driverCapabilitiesSummary: 'Presigned URLs · Multipart · BYO Self-Service',
     noneConfigured: 'Nicht gesetzt',
+
+    // BYO Self-Service Read-Only Section
+    byoNodesTitle: 'BYO-Storage-Nodes (Vereine & Benutzer)',
+    byoNodesSubtitle:
+      'Diese S3-Nodes wurden per Self-Service über SidelineOS-storage angelegt. Sie werden hier ausschließlich schreibgeschützt angezeigt und von ihren jeweiligen Besitzern verwaltet.',
+    byoEmptyNotice:
+      'BYO Self-Service ist aktiv (driverId: s3). Vereins- und benutzereigene S3-Nodes werden von Berechtigten direkt in SidelineOS-storage angelegt und erscheinen hier anschließend schreibgeschützt.',
+    byoReadOnlyTag: 'Nur Lesen',
+    colOwnerScope: 'Eigentümer-Scope',
+    byoScopeClub: 'Verein',
+    byoScopeUser: 'Benutzer',
 
     // Central Storage & Quotas notice
     centralStorageNoticeTitle: 'Quotas, Verbrauchsabgleich & Vereins-Migrationen',
@@ -95,12 +106,22 @@ const WOERTERBUCH = {
     nodesSubtitle:
       'Provides S3-compatible storage nodes to SidelineOS-storage via the "s3" storage driver. Credentials are encrypted server-side using AES-256-GCM.',
 
-    metricTotalNodes: 'Configured Nodes',
-    metricActiveNodes: 'Active Nodes',
+    metricTotalNodes: 'System Nodes',
+    metricActiveNodes: 'Active System Nodes',
     metricDefaultNode: 'Default Node',
     metricDriverInterface: 'Driver Interface',
-    driverCapabilitiesSummary: 'Presigned URLs · Multipart',
+    driverCapabilitiesSummary: 'Presigned URLs · Multipart · BYO Self-Service',
     noneConfigured: 'Not set',
+
+    byoNodesTitle: 'BYO Storage Nodes (Clubs & Users)',
+    byoNodesSubtitle:
+      'These S3 nodes were provisioned via Self-Service in SidelineOS-storage. They are shown read-only here and managed exclusively by their owners.',
+    byoEmptyNotice:
+      'BYO Self-Service is enabled (driverId: s3). Club- and user-owned S3 nodes are managed directly in SidelineOS-storage and will appear here read-only.',
+    byoReadOnlyTag: 'Read-Only',
+    colOwnerScope: 'Owner Scope',
+    byoScopeClub: 'Club',
+    byoScopeUser: 'User',
 
     centralStorageNoticeTitle: 'Quotas, Usage Reconciliation & Club Migrations',
     centralStorageNoticeDesc:

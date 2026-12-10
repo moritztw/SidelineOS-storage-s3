@@ -222,3 +222,107 @@ export function clampPresignExpires(seconds: number | undefined): number {
 export function normalizeEtag(etag: string | undefined): string {
   return (etag ?? '').replace(/^"+|"+$/g, '').trim().toLowerCase();
 }
+
+const BYO_OWNER_SCOPE_REGEX = /^(club|user):([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})$/;
+
+export function validateByoOwnerScope(raw: unknown): `club:${string}` | `user:${string}` {
+  if (typeof raw !== 'string') {
+    throw new StorageValidationError(
+      'ownerScope muss "club:<id>" oder "user:<uuid>" sein.',
+      'INVALID_OWNER_SCOPE'
+    );
+  }
+  const trimmed = raw.trim();
+  const match = trimmed.match(BYO_OWNER_SCOPE_REGEX);
+  if (!match || trimmed.includes('..')) {
+    throw new StorageValidationError(
+      'Ungültiger ownerScope. Erlaubt sind ausschließlich "club:<id>" oder "user:<uuid>".',
+      'INVALID_OWNER_SCOPE'
+    );
+  }
+  return trimmed as `club:${string}` | `user:${string}`;
+}
+
+/**
+ * Erzeugt den mandantenisolierten Präfix für den BYO-Verbindungstest (Handshake §3.4).
+ */
+export function buildByoProbePrefix(ownerScope: `club:${string}` | `user:${string}`): string {
+  const valid = validateByoOwnerScope(ownerScope);
+  if (valid.startsWith('club:')) {
+    return `clubs/${valid.slice(5)}/`;
+  }
+  return `users/${valid.slice(5)}/`;
+}
+
+export interface ValidatedByoConfig {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  forcePathStyle: boolean;
+}
+
+export function validateByoConfigFields(
+  rawConfig: unknown,
+  options: { requireCredentials: boolean }
+): ValidatedByoConfig {
+  const cfg = (rawConfig && typeof rawConfig === 'object' ? rawConfig : {}) as Record<
+    string,
+    unknown
+  >;
+
+  const rawEndpoint = typeof cfg.endpoint === 'string' ? cfg.endpoint.trim() : '';
+  if (!rawEndpoint) {
+    throw new StorageValidationError('Endpoint-URL ist erforderlich.', 'INVALID_ENDPOINT');
+  }
+
+  const region = validateRegion(cfg.region);
+  const bucket = validateBucketName(cfg.bucket);
+  const forcePathStyle =
+    typeof cfg.forcePathStyle === 'boolean'
+      ? cfg.forcePathStyle
+      : cfg.forcePathStyle === 'false'
+        ? false
+        : true;
+
+  const accessKeyId =
+    typeof cfg.accessKeyId === 'string'
+      ? cfg.accessKeyId.trim()
+      : typeof cfg.accessKey === 'string'
+        ? cfg.accessKey.trim()
+        : '';
+  const secretAccessKey =
+    typeof cfg.secretAccessKey === 'string'
+      ? cfg.secretAccessKey.trim()
+      : typeof cfg.secretKey === 'string'
+        ? cfg.secretKey.trim()
+        : '';
+
+  if (options.requireCredentials) {
+    if (!accessKeyId) {
+      throw new StorageValidationError('Access Key ID ist erforderlich.', 'MISSING_ACCESS_KEY');
+    }
+    if (!secretAccessKey) {
+      throw new StorageValidationError(
+        'Secret Access Key ist erforderlich.',
+        'MISSING_SECRET_KEY'
+      );
+    }
+  } else if ((accessKeyId && !secretAccessKey) || (!accessKeyId && secretAccessKey)) {
+    throw new StorageValidationError(
+      'Beim Ändern der Zugangsdaten müssen sowohl Access Key ID als auch Secret Access Key angegeben werden.',
+      'INCOMPLETE_CREDENTIALS'
+    );
+  }
+
+  return {
+    endpoint: rawEndpoint,
+    region,
+    bucket,
+    ...(accessKeyId ? { accessKeyId } : {}),
+    ...(secretAccessKey ? { secretAccessKey } : {}),
+    forcePathStyle,
+  };
+}
+

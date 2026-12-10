@@ -1,5 +1,5 @@
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
-import type { PluginDbScope } from '@sidelineos/plugin-sdk';
+import type { PluginDbScope, StorageNodeOwnerScope } from '@sidelineos/plugin-sdk';
 import type {
   CleanupProcessResult,
   CleanupQueueEntryDTO,
@@ -33,9 +33,11 @@ function rowToPublicNode(row: StorageNodeRow, env: CryptoEnv): StorageNodePublic
   } catch {
     masked = '•••• (Schlüssel prüfen)';
   }
+  const ownerScope = (row.owner_scope ?? 'system') as StorageNodeOwnerScope;
   return {
     nodeId: row.node_id,
     qualifiedNodeId: `s3:${row.node_id}`,
+    ownerScope,
     label: row.label,
     endpoint: row.endpoint,
     region: row.region || 'auto',
@@ -43,7 +45,7 @@ function rowToPublicNode(row: StorageNodeRow, env: CryptoEnv): StorageNodePublic
     accessKeyMasked: masked,
     hasSecretKey: Boolean(row.secret_key_enc),
     forcePathStyle: Boolean(row.force_path_style),
-    isDefault: Boolean(row.is_default),
+    isDefault: ownerScope === 'system' ? Boolean(row.is_default) : false,
     status: row.status,
     createdAt: toIsoString(row.created_at),
   };
@@ -63,15 +65,26 @@ function rowToCleanupDto(row: CleanupQueueEntryRow): CleanupQueueEntryDTO {
   };
 }
 
+function assertSystemOwned(row: { node_id: string; owner_scope?: StorageNodeOwnerScope }): void {
+  const scope = (row.owner_scope ?? 'system') as StorageNodeOwnerScope;
+  if (scope !== 'system') {
+    throw new StorageValidationError(
+      `Storage-Node "${row.node_id}" ist ein mandanteneigener BYO-Node (${scope}) und wird ausschließlich über die Self-Service-Verwaltung in SidelineOS-storage bearbeitet.`,
+      'BYO_NODE_MANAGED_BY_OWNER',
+      403
+    );
+  }
+}
+
 export async function listStorageNodes(
   db: PluginDbScope,
   env: CryptoEnv = process.env
 ): Promise<StorageNodePublicDTO[]> {
   const res = await db.query<StorageNodeRow>(
-    `SELECT node_id, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
+    `SELECT node_id, owner_scope, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
             force_path_style, is_default, status, created_at
        FROM storage_nodes
-      ORDER BY is_default DESC, created_at ASC`
+      ORDER BY (owner_scope = 'system') DESC, is_default DESC, created_at ASC`
   );
   return res.rows.map((row) => rowToPublicNode(row, env));
 }
@@ -97,13 +110,15 @@ export async function createStorageNode(
   }
 
   const countRes = await db.query<{ cnt: string | number }>(
-    `SELECT COUNT(*)::int AS cnt FROM storage_nodes`
+    `SELECT COUNT(*)::int AS cnt FROM storage_nodes WHERE owner_scope = 'system'`
   );
-  const isFirstNode = Number(countRes.rows[0]?.cnt ?? 0) === 0;
-  const shouldBeDefault = input.isDefault || isFirstNode;
+  const isFirstSystemNode = Number(countRes.rows[0]?.cnt ?? 0) === 0;
+  const shouldBeDefault = input.isDefault || isFirstSystemNode;
 
   if (shouldBeDefault) {
-    await db.query(`UPDATE storage_nodes SET is_default = FALSE WHERE is_default = TRUE`);
+    await db.query(
+      `UPDATE storage_nodes SET is_default = FALSE WHERE is_default = TRUE AND owner_scope = 'system'`
+    );
   }
 
   const accessKeyEnc = encryptSecret(input.accessKey!, env);
@@ -111,10 +126,10 @@ export async function createStorageNode(
 
   const inserted = await db.query<StorageNodeRow>(
     `INSERT INTO storage_nodes
-      (node_id, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
+      (node_id, owner_scope, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
        force_path_style, is_default, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-     RETURNING node_id, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
+     VALUES ($1, 'system', $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING node_id, owner_scope, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
                force_path_style, is_default, status, created_at`,
     [
       input.nodeId,
@@ -147,7 +162,7 @@ export async function updateStorageNode(
 ): Promise<StorageNodePublicDTO> {
   const nodeId = validateNodeId(rawNodeId);
   const existingRes = await db.query<StorageNodeRow>(
-    `SELECT node_id, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
+    `SELECT node_id, owner_scope, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
             force_path_style, is_default, status, created_at
        FROM storage_nodes
       WHERE node_id = $1
@@ -158,13 +173,17 @@ export async function updateStorageNode(
     throw new StorageValidationError(`Storage-Node "${nodeId}" nicht gefunden.`, 'NODE_NOT_FOUND', 404);
   }
   const existing = existingRes.rows[0];
+  assertSystemOwned(existing);
+
   const input = validateNodeUpsertInput(rawInput, {
     requireCredentials: false,
     forcedNodeId: nodeId,
   });
 
   if (input.isDefault && !existing.is_default) {
-    await db.query(`UPDATE storage_nodes SET is_default = FALSE WHERE is_default = TRUE`);
+    await db.query(
+      `UPDATE storage_nodes SET is_default = FALSE WHERE is_default = TRUE AND owner_scope = 'system'`
+    );
   }
 
   const nextAccessEnc = input.accessKey
@@ -185,8 +204,8 @@ export async function updateStorageNode(
             force_path_style = $8,
             is_default = $9,
             status = $10
-      WHERE node_id = $1
-      RETURNING node_id, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
+      WHERE node_id = $1 AND owner_scope = 'system'
+      RETURNING node_id, owner_scope, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
                 force_path_style, is_default, status, created_at`,
     [
       nodeId,
@@ -202,7 +221,6 @@ export async function updateStorageNode(
     ]
   );
 
-  // S3Client sofort bei Konfigurationsänderung invalidieren
   providerManager.invalidateClient(nodeId);
   if (input.isDefault || existing.is_default) {
     providerManager.invalidateClient('default');
@@ -219,12 +237,14 @@ export async function setDefaultStorageNode(
 ): Promise<StorageNodePublicDTO> {
   const nodeId = validateNodeId(rawNodeId);
   const existing = await db.query<StorageNodeRow>(
-    `SELECT node_id, status FROM storage_nodes WHERE node_id = $1 LIMIT 1`,
+    `SELECT node_id, owner_scope, status FROM storage_nodes WHERE node_id = $1 LIMIT 1`,
     [nodeId]
   );
   if (existing.rows.length === 0) {
     throw new StorageValidationError(`Storage-Node "${nodeId}" nicht gefunden.`, 'NODE_NOT_FOUND', 404);
   }
+  assertSystemOwned(existing.rows[0]);
+
   if (existing.rows[0].status !== 'ACTIVE') {
     throw new StorageValidationError(
       'Nur ein Node mit Status ACTIVE kann als Standard-Node gesetzt werden.',
@@ -233,12 +253,14 @@ export async function setDefaultStorageNode(
     );
   }
 
-  await db.query(`UPDATE storage_nodes SET is_default = FALSE WHERE is_default = TRUE`);
+  await db.query(
+    `UPDATE storage_nodes SET is_default = FALSE WHERE is_default = TRUE AND owner_scope = 'system'`
+  );
   const updated = await db.query<StorageNodeRow>(
     `UPDATE storage_nodes
         SET is_default = TRUE
-      WHERE node_id = $1
-      RETURNING node_id, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
+      WHERE node_id = $1 AND owner_scope = 'system'
+      RETURNING node_id, owner_scope, label, endpoint, region, bucket, access_key_enc, secret_key_enc,
                 force_path_style, is_default, status, created_at`,
     [nodeId]
   );
@@ -252,28 +274,34 @@ export async function deleteStorageNode(
   rawNodeId: string
 ): Promise<{ deleted: boolean; nodeId: string }> {
   const nodeId = validateNodeId(rawNodeId);
-  const existing = await db.query<{ node_id: string; is_default: boolean }>(
-    `SELECT node_id, is_default FROM storage_nodes WHERE node_id = $1 LIMIT 1`,
+  const existing = await db.query<{
+    node_id: string;
+    owner_scope?: StorageNodeOwnerScope;
+    is_default: boolean;
+  }>(
+    `SELECT node_id, owner_scope, is_default FROM storage_nodes WHERE node_id = $1 LIMIT 1`,
     [nodeId]
   );
   if (existing.rows.length === 0) {
     throw new StorageValidationError(`Storage-Node "${nodeId}" nicht gefunden.`, 'NODE_NOT_FOUND', 404);
   }
+  assertSystemOwned(existing.rows[0]);
+
   if (existing.rows[0].is_default) {
     const others = await db.query<{ cnt: string | number }>(
-      `SELECT COUNT(*)::int AS cnt FROM storage_nodes WHERE node_id <> $1`,
+      `SELECT COUNT(*)::int AS cnt FROM storage_nodes WHERE node_id <> $1 AND owner_scope = 'system'`,
       [nodeId]
     );
     if (Number(others.rows[0]?.cnt ?? 0) > 0) {
       throw new StorageValidationError(
-        'Der aktive Standard-Node kann erst gelöscht werden, wenn ein anderer Node als Standard gesetzt wurde.',
+        'Der aktive Standard-Node kann erst gelöscht werden, wenn ein anderer System-Node als Standard gesetzt wurde.',
         'CANNOT_DELETE_DEFAULT_NODE',
         409
       );
     }
   }
 
-  await db.query(`DELETE FROM storage_nodes WHERE node_id = $1`, [nodeId]);
+  await db.query(`DELETE FROM storage_nodes WHERE node_id = $1 AND owner_scope = 'system'`, [nodeId]);
   providerManager.invalidateClient(nodeId);
   providerManager.invalidateClient('default');
   return { deleted: true, nodeId };
@@ -310,7 +338,6 @@ export async function removeCleanupQueueEntry(
 
 /**
  * Kontrolliertes Abarbeiten (Drain) verbliebener Legacy-Einträge aus `plugin_storage_s3.cleanup_queue` (v1.x).
- * Neue Lösch-Retries werden seit v2.0.0 zentral in `SidelineOS-storage` verwaltet.
  */
 export async function processCleanupQueue(
   db: PluginDbScope,

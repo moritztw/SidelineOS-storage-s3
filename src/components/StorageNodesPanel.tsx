@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Database,
   Edit3,
+  Lock,
   Play,
   Plus,
   RefreshCw,
@@ -105,6 +106,10 @@ export function StorageNodesPanel({
         .filter(([, approved]) => !approved)
         .map(([cap]) => cap)
     : [];
+
+  const systemNodes = nodes.filter((n) => !n.ownerScope || n.ownerScope === 'system');
+  const byoNodes = nodes.filter((n) => Boolean(n.ownerScope && n.ownerScope !== 'system'));
+  const byoTotalCount = statusInfo?.nodeCounts.byoTotal ?? byoNodes.length;
 
   const handleOpenCreate = () => {
     setEditingNode(null);
@@ -281,15 +286,20 @@ export function StorageNodesPanel({
         <div className="rounded-lg border border-sl-border bg-sl-surface p-4">
           <div className="text-xs text-sl-muted">{t('metricTotalNodes')}</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-sl-heading tabular-nums">
-            {statusInfo ? statusInfo.nodeCounts.total : nodes.length}
+            {statusInfo ? statusInfo.nodeCounts.total : systemNodes.length}
           </div>
+          {byoTotalCount > 0 && (
+            <div className="mt-0.5 font-mono text-[11px] text-sl-muted tabular-nums">
+              +{byoTotalCount} BYO
+            </div>
+          )}
         </div>
         <div className="rounded-lg border border-sl-border bg-sl-surface p-4">
           <div className="text-xs text-sl-muted">{t('metricActiveNodes')}</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-sl-success-text tabular-nums">
             {statusInfo
               ? statusInfo.nodeCounts.active
-              : nodes.filter((n) => n.status === 'ACTIVE').length}
+              : systemNodes.filter((n) => n.status === 'ACTIVE').length}
           </div>
         </div>
         <div className="rounded-lg border border-sl-border bg-sl-surface p-4">
@@ -311,7 +321,7 @@ export function StorageNodesPanel({
         </div>
       </div>
 
-      {/* Storage Nodes Data Grid */}
+      {/* System Storage Nodes Data Grid */}
       <section className="rounded-lg border border-sl-border bg-sl-surface">
         {loading && nodes.length === 0 ? (
           <div className="divide-y divide-sl-border p-4">
@@ -319,7 +329,7 @@ export function StorageNodesPanel({
               <div key={idx} className="my-2 h-12 animate-pulse rounded bg-sl-elevated/40" />
             ))}
           </div>
-        ) : nodes.length === 0 ? (
+        ) : systemNodes.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
             <h2 className="font-display text-sm font-semibold text-sl-heading">
               {t('emptyNodesTitle')}
@@ -349,7 +359,7 @@ export function StorageNodesPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-sl-border">
-                {nodes.map((node) => {
+                {systemNodes.map((node) => {
                   const health = healthByNode[node.nodeId];
                   const isTesting = testingNodeId === node.nodeId;
                   const isConfirmingDelete = pendingDeleteNodeId === node.nodeId;
@@ -489,6 +499,97 @@ export function StorageNodesPanel({
           </div>
         )}
       </section>
+
+      {/* Read-Only BYO Storage Nodes (Tenant / User Self-Service) */}
+      {byoNodes.length > 0 ? (
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="max-w-2xl">
+              <div className="flex items-center gap-2">
+                <Lock className="h-3.5 w-3.5 text-sl-muted" aria-hidden="true" />
+                <h2 className="font-display text-sm font-semibold text-sl-heading">
+                  {t('byoNodesTitle')}
+                </h2>
+                <span className="font-mono text-[11px] text-sl-subtle">
+                  · {t('byoReadOnlyTag')} ({byoNodes.length})
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-sl-muted">
+                {t('byoNodesSubtitle')}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-sl-border bg-sl-surface">
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-sl-border text-sl-muted">
+                    <th className="px-4 py-3 font-medium">{t('colNodeId')}</th>
+                    <th className="px-4 py-3 font-medium">{t('colOwnerScope')}</th>
+                    <th className="px-4 py-3 font-medium">{t('colEndpoint')}</th>
+                    <th className="px-4 py-3 font-medium">{t('colCredentials')}</th>
+                    <th className="px-4 py-3 font-medium">{t('colStatus')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-sl-border">
+                  {byoNodes.map((node) => {
+                    const isClub = node.ownerScope.startsWith('club:');
+                    const scopeTypeLabel = isClub ? t('byoScopeClub') : t('byoScopeUser');
+                    const scopeTarget = node.ownerScope.slice(node.ownerScope.indexOf(':') + 1);
+
+                    return (
+                      <tr key={node.nodeId} className="hover:bg-sl-elevated/30">
+                        <td className="px-4 py-3 align-top">
+                          <div className="font-mono font-semibold text-sl-heading">
+                            {node.qualifiedNodeId || `s3:${node.nodeId}`}
+                          </div>
+                          <div className="mt-0.5 text-sl-muted">{node.label}</div>
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          <div className="font-mono text-sl-primary">{node.ownerScope}</div>
+                          <div className="mt-0.5 text-[11px] text-sl-muted">
+                            {scopeTypeLabel}: <span className="font-mono">{scopeTarget}</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          <div className="font-mono text-sl-primary">{node.endpoint}</div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-sl-muted">
+                            <span className="font-mono">{node.bucket}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">{node.region}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {node.forcePathStyle ? t('pathStyle') : t('virtualHostStyle')}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-sl-muted">
+                          <div>{node.accessKeyMasked}</div>
+                          <div className="mt-0.5 text-[11px] text-sl-subtle">AES-256-GCM</div>
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          <div className={`font-mono font-medium ${statusClassName(node.status)}`}>
+                            {node.status}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-sl-subtle">
+                            {t('byoReadOnlyTag')}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <aside className="flex items-start gap-3 rounded-lg border border-sl-border bg-sl-surface px-5 py-3.5 text-xs text-sl-muted">
+          <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sl-subtle" aria-hidden="true" />
+          <p className="leading-relaxed">{t('byoEmptyNotice')}</p>
+        </aside>
+      )}
 
       {/* Info Notice pointing to central SidelineOS-storage */}
       <aside className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-sl-border bg-sl-surface px-5 py-4">

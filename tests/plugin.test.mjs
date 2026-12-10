@@ -10,9 +10,11 @@ const TEST_ENV = {
   SESSION_SECRET: 'test-session-secret-with-more-than-32-chars-0123456789',
 };
 
+const PUBLIC_DNS_LOOKUP = async () => [{ address: '203.0.113.10', family: 4 }];
+
 /**
  * In-Memory-Simulation für `PluginDbScope` (Schema `plugin_storage_s3`),
- * deckt `storage_nodes` und Legacy-`cleanup_queue` ab.
+ * deckt `storage_nodes` (inkl. `owner_scope` aus Migration 003) und Legacy-`cleanup_queue` ab.
  */
 function createMockPluginDb() {
   const nodes = new Map();
@@ -42,17 +44,34 @@ function createMockPluginDb() {
         const row = nodes.get(params[0]);
         return { rows: row ? [{ node_id: row.node_id }] : [], rowCount: row ? 1 : 0 };
       }
-      if (normalized.startsWith('SELECT node_id, status FROM storage_nodes WHERE node_id = $1')) {
+      if (normalized.startsWith('SELECT node_id, owner_scope FROM storage_nodes WHERE node_id = $1')) {
         const row = nodes.get(params[0]);
         return {
-          rows: row ? [{ node_id: row.node_id, status: row.status }] : [],
+          rows: row ? [{ node_id: row.node_id, owner_scope: row.owner_scope }] : [],
           rowCount: row ? 1 : 0,
         };
       }
-      if (normalized.startsWith('SELECT node_id, is_default FROM storage_nodes WHERE node_id = $1')) {
+      if (normalized.startsWith('SELECT node_id, owner_scope, status FROM storage_nodes WHERE node_id = $1')) {
         const row = nodes.get(params[0]);
         return {
-          rows: row ? [{ node_id: row.node_id, is_default: row.is_default }] : [],
+          rows: row
+            ? [{ node_id: row.node_id, owner_scope: row.owner_scope, status: row.status }]
+            : [],
+          rowCount: row ? 1 : 0,
+        };
+      }
+      if (normalized.startsWith('SELECT node_id, owner_scope, is_default FROM storage_nodes WHERE node_id = $1')) {
+        const row = nodes.get(params[0]);
+        return {
+          rows: row
+            ? [
+                {
+                  node_id: row.node_id,
+                  owner_scope: row.owner_scope,
+                  is_default: row.is_default,
+                },
+              ]
+            : [],
           rowCount: row ? 1 : 0,
         };
       }
@@ -60,42 +79,101 @@ function createMockPluginDb() {
         const row = nodes.get(params[0]);
         return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };
       }
-      if (normalized.includes('FROM storage_nodes ORDER BY is_default DESC')) {
-        const all = Array.from(nodes.values()).sort(
-          (a, b) => Number(b.is_default) - Number(a.is_default)
-        );
-        const rows = normalized.includes('LIMIT 1') ? all.slice(0, 1) : all;
+      if (normalized.includes("FROM storage_nodes WHERE owner_scope = 'system' ORDER BY is_default DESC")) {
+        const sysRows = Array.from(nodes.values())
+          .filter((r) => (r.owner_scope ?? 'system') === 'system')
+          .sort((a, b) => Number(b.is_default) - Number(a.is_default));
+        const rows = normalized.includes('LIMIT 1') ? sysRows.slice(0, 1) : sysRows;
         return { rows: rows.map((r) => ({ ...r })), rowCount: rows.length };
       }
-      if (normalized.startsWith('SELECT COUNT(*)::int AS cnt FROM storage_nodes WHERE node_id <> $1')) {
-        const cnt = Array.from(nodes.keys()).filter((id) => id !== params[0]).length;
+      if (normalized.includes("FROM storage_nodes ORDER BY (owner_scope = 'system') DESC")) {
+        const all = Array.from(nodes.values()).sort((a, b) => {
+          const sysDiff =
+            Number((b.owner_scope ?? 'system') === 'system') -
+            Number((a.owner_scope ?? 'system') === 'system');
+          if (sysDiff !== 0) return sysDiff;
+          return Number(b.is_default) - Number(a.is_default);
+        });
+        return { rows: all.map((r) => ({ ...r })), rowCount: all.length };
+      }
+      if (
+        normalized.startsWith(
+          "SELECT COUNT(*)::int AS cnt FROM storage_nodes WHERE node_id <> $1 AND owner_scope = 'system'"
+        )
+      ) {
+        const cnt = Array.from(nodes.values()).filter(
+          (r) => r.node_id !== params[0] && (r.owner_scope ?? 'system') === 'system'
+        ).length;
         return { rows: [{ cnt }], rowCount: 1 };
       }
-      if (normalized.startsWith('SELECT COUNT(*)::int AS cnt FROM storage_nodes')) {
-        return { rows: [{ cnt: nodes.size }], rowCount: 1 };
+      if (
+        normalized.startsWith(
+          "SELECT COUNT(*)::int AS cnt FROM storage_nodes WHERE owner_scope = 'system'"
+        )
+      ) {
+        const cnt = Array.from(nodes.values()).filter(
+          (r) => (r.owner_scope ?? 'system') === 'system'
+        ).length;
+        return { rows: [{ cnt }], rowCount: 1 };
       }
-      if (normalized.startsWith('UPDATE storage_nodes SET is_default = FALSE')) {
-        for (const row of nodes.values()) row.is_default = false;
-        return { rows: [], rowCount: nodes.size };
+      if (
+        normalized.startsWith(
+          "UPDATE storage_nodes SET is_default = FALSE WHERE is_default = TRUE AND owner_scope = 'system'"
+        )
+      ) {
+        let updated = 0;
+        for (const row of nodes.values()) {
+          if ((row.owner_scope ?? 'system') === 'system' && row.is_default) {
+            row.is_default = false;
+            updated += 1;
+          }
+        }
+        return { rows: [], rowCount: updated };
       }
-      if (normalized.startsWith('UPDATE storage_nodes SET is_default = TRUE WHERE node_id = $1')) {
+      if (
+        normalized.startsWith(
+          "UPDATE storage_nodes SET is_default = TRUE WHERE node_id = $1 AND owner_scope = 'system'"
+        )
+      ) {
         const row = nodes.get(params[0]);
-        if (!row) return { rows: [], rowCount: 0 };
+        if (!row || (row.owner_scope ?? 'system') !== 'system') {
+          return { rows: [], rowCount: 0 };
+        }
         row.is_default = true;
         return { rows: [{ ...row }], rowCount: 1 };
       }
       if (normalized.startsWith('INSERT INTO storage_nodes')) {
+        if (normalized.includes("VALUES ($1, 'system',")) {
+          const row = {
+            node_id: params[0],
+            owner_scope: 'system',
+            label: params[1],
+            endpoint: params[2],
+            region: params[3],
+            bucket: params[4],
+            access_key_enc: params[5],
+            secret_key_enc: params[6],
+            force_path_style: Boolean(params[7]),
+            is_default: Boolean(params[8]),
+            status: params[9],
+            created_at: new Date().toISOString(),
+          };
+          nodes.set(row.node_id, row);
+          return { rows: [{ ...row }], rowCount: 1 };
+        }
+        // BYO-Insert: VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, 'ACTIVE')
         const row = {
           node_id: params[0],
-          label: params[1],
-          endpoint: params[2],
-          region: params[3],
-          bucket: params[4],
-          access_key_enc: params[5],
-          secret_key_enc: params[6],
-          force_path_style: Boolean(params[7]),
-          is_default: Boolean(params[8]),
-          status: params[9],
+          owner_scope: params[1],
+          label: params[2],
+          endpoint: params[3],
+          region: params[4],
+          bucket: params[5],
+          access_key_enc: params[6],
+          secret_key_enc: params[7],
+          force_path_style: Boolean(params[8]),
+          is_default: false,
+          status: 'ACTIVE',
           created_at: new Date().toISOString(),
         };
         nodes.set(row.node_id, row);
@@ -104,22 +182,52 @@ function createMockPluginDb() {
       if (normalized.startsWith('UPDATE storage_nodes SET label = $2')) {
         const row = nodes.get(params[0]);
         if (!row) return { rows: [], rowCount: 0 };
-        Object.assign(row, {
-          label: params[1],
-          endpoint: params[2],
-          region: params[3],
-          bucket: params[4],
-          access_key_enc: params[5],
-          secret_key_enc: params[6],
-          force_path_style: Boolean(params[7]),
-          is_default: Boolean(params[8]),
-          status: params[9],
-        });
-        return { rows: [{ ...row }], rowCount: 1 };
+        if (normalized.includes("WHERE node_id = $1 AND owner_scope = 'system'")) {
+          if ((row.owner_scope ?? 'system') !== 'system') return { rows: [], rowCount: 0 };
+          Object.assign(row, {
+            label: params[1],
+            endpoint: params[2],
+            region: params[3],
+            bucket: params[4],
+            access_key_enc: params[5],
+            secret_key_enc: params[6],
+            force_path_style: Boolean(params[7]),
+            is_default: Boolean(params[8]),
+            status: params[9],
+          });
+          return { rows: [{ ...row }], rowCount: 1 };
+        }
+        if (normalized.includes('WHERE node_id = $1 AND owner_scope = $9')) {
+          if (row.owner_scope !== params[8]) return { rows: [], rowCount: 0 };
+          Object.assign(row, {
+            label: params[1],
+            endpoint: params[2],
+            region: params[3],
+            bucket: params[4],
+            access_key_enc: params[5],
+            secret_key_enc: params[6],
+            force_path_style: Boolean(params[7]),
+            is_default: false,
+            status: 'ACTIVE',
+          });
+          return { rows: [{ ...row }], rowCount: 1 };
+        }
       }
-      if (normalized.startsWith('DELETE FROM storage_nodes WHERE node_id = $1')) {
-        const existed = nodes.delete(params[0]);
-        return { rows: [], rowCount: existed ? 1 : 0 };
+      if (normalized.startsWith("DELETE FROM storage_nodes WHERE node_id = $1 AND owner_scope = 'system'")) {
+        const row = nodes.get(params[0]);
+        if (!row || (row.owner_scope ?? 'system') !== 'system') {
+          return { rows: [], rowCount: 0 };
+        }
+        nodes.delete(params[0]);
+        return { rows: [], rowCount: 1 };
+      }
+      if (normalized.startsWith('DELETE FROM storage_nodes WHERE node_id = $1 AND owner_scope = $2')) {
+        const row = nodes.get(params[0]);
+        if (!row || row.owner_scope !== params[1]) {
+          return { rows: [], rowCount: 0 };
+        }
+        nodes.delete(params[0]);
+        return { rows: [], rowCount: 1 };
       }
 
       // ---- Legacy cleanup_queue (v1.x Drain) ----
@@ -165,7 +273,9 @@ function createMockPluginDb() {
 function createMockS3Environment() {
   const buckets = new Map();
   const createdClients = [];
+  const commandLog = [];
   let failDeleteForBucket = null;
+  let customCommandHook = null;
 
   const ensureBucket = (bucket) => {
     if (!buckets.has(bucket)) buckets.set(bucket, new Map());
@@ -174,7 +284,12 @@ function createMockS3Environment() {
 
   const clientFactory = (cfg) => {
     let destroyed = false;
-    const record = { nodeId: cfg.nodeId, bucket: cfg.bucket, endpoint: cfg.endpoint, destroyed: false };
+    const record = {
+      nodeId: cfg.nodeId,
+      bucket: cfg.bucket,
+      endpoint: cfg.endpoint,
+      destroyed: false,
+    };
     createdClients.push(record);
 
     return {
@@ -186,18 +301,30 @@ function createMockS3Environment() {
         if (destroyed) throw new Error('Client already destroyed');
         const name = (command.constructor?.name ?? '').replace(/\d+$/, '');
         const input = command.input ?? {};
-        const store = ensureBucket(input.Bucket);
+        commandLog.push({ name, bucket: input.Bucket, key: input.Key, prefix: input.Prefix });
+
+        if (customCommandHook) {
+          const override = await customCommandHook(name, input, cfg);
+          if (override !== undefined) return override;
+        }
 
         if (name === 'HeadBucketCommand') {
           if (!buckets.has(input.Bucket)) {
-            throw new Error(`Bucket "${input.Bucket}" nicht erreichbar`);
+            const err = new Error(`NoSuchBucket: Bucket "${input.Bucket}" nicht erreichbar`);
+            err.name = 'NoSuchBucket';
+            throw err;
           }
           return { $metadata: { httpStatusCode: 200 } };
         }
+
+        const store = ensureBucket(input.Bucket);
+
         if (name === 'ListObjectsV2Command') {
           const prefix = input.Prefix ?? '';
+          const maxKeys = input.MaxKeys ?? 1000;
           const matched = Array.from(store.entries())
             .filter(([k]) => k.startsWith(prefix))
+            .slice(0, maxKeys)
             .map(([Key, val]) => ({ Key, Size: val.body.byteLength, ETag: val.etag }));
           return { Contents: matched, IsTruncated: false };
         }
@@ -273,9 +400,13 @@ function createMockS3Environment() {
   return {
     buckets,
     createdClients,
+    commandLog,
     ensureBucket,
     setFailDeleteForBucket(bucket) {
       failDeleteForBucket = bucket;
+    },
+    setCommandHook(fn) {
+      customCommandHook = fn;
     },
     clientFactory,
     presignFn,
@@ -310,10 +441,10 @@ function createSysadminCtx(db, overrides = {}) {
   };
 }
 
-test('Manifest v2.0.0 & gebaute Bundles exportieren reinen S3-Storage-Driver ohne storageProvider', async () => {
+test('Manifest v0.3.0 & gebaute Bundles exportieren S3-Driver mit BYO Self-Service & configSchema', async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(ROOT_DIR, 'plugin.json'), 'utf8'));
   assert.equal(manifest.id, 'storage-s3');
-  assert.equal(manifest.version, '2.0.0');
+  assert.equal(manifest.version, '0.3.0');
   assert.equal(manifest.sdkVersion, '2.0');
   assert.equal(manifest.minCoreVersion, '0.2.0');
   assert.equal(manifest.icon, 'hard-drive');
@@ -332,15 +463,29 @@ test('Manifest v2.0.0 & gebaute Bundles exportieren reinen S3-Storage-Driver ohn
   assert.equal(backend.manifest.id, 'storage-s3');
   assert.equal(backend.storageProvider, undefined);
   assert.equal(backend.storageDriver.driverId, 's3');
+  assert.equal(backend.storageDriver.supportsSelfService, true);
   assert.deepEqual(backend.storageDriver.capabilities, {
     directPresignedUrls: true,
     multipartUpload: true,
   });
 
-  // Beide Migrationen bleiben für idempotente Upgrades erhalten
-  assert.equal(backend.migrations.length, 2);
+  // Deklaratives BYO configSchema prüfen
+  const schema = backend.storageDriver.configSchema;
+  assert.ok(Array.isArray(schema));
+  assert.deepEqual(
+    schema.map((f) => f.key),
+    ['endpoint', 'region', 'bucket', 'accessKeyId', 'secretAccessKey', 'forcePathStyle']
+  );
+  const secretField = schema.find((f) => f.key === 'secretAccessKey');
+  assert.equal(secretField.type, 'password');
+  assert.equal(secretField.secret, true);
+  assert.equal(secretField.required, true);
+
+  // Alle 3 Migrationen inkl. 003_storage_s3_byo_owner_scope.sql registriert
+  assert.equal(backend.migrations.length, 3);
   assert.equal(backend.migrations[0].name, '001_storage_s3_schema.sql');
   assert.equal(backend.migrations[1].name, '002_storage_quota_policies.sql');
+  assert.equal(backend.migrations[2].name, '003_storage_s3_byo_owner_scope.sql');
 
   const clientCss = await fs.readFile(path.join(ROOT_DIR, 'dist/client.css'), 'utf8');
   assert.ok(clientCss.length > 100);
@@ -357,6 +502,7 @@ test('Node-CRUD verschlüsselt Zugangsdaten per AES-256-GCM, blockiert SSRF und 
     env: TEST_ENV,
     clientFactory: s3.clientFactory,
     presignFn: s3.presignFn,
+    dnsLookup: PUBLIC_DNS_LOOKUP,
   });
   const ctx = createSysadminCtx(db);
 
@@ -382,7 +528,7 @@ test('Node-CRUD verschlüsselt Zugangsdaten per AES-256-GCM, blockiert SSRF und 
   assert.equal(ssrfRes.status, 400);
   assert.equal(ssrfRes.body.code, 'BLOCKED_ENDPOINT_HOST');
 
-  // Regulärer S3-Node wird angelegt
+  // Regulärer S3-System-Node wird angelegt
   const createRes = await plugin.handleRequest(
     {
       method: 'POST',
@@ -406,26 +552,31 @@ test('Node-CRUD verschlüsselt Zugangsdaten per AES-256-GCM, blockiert SSRF und 
   );
   assert.equal(createRes.status, 201);
   assert.equal(createRes.body.node.qualifiedNodeId, 's3:garage-eu-1');
+  assert.equal(createRes.body.node.ownerScope, 'system');
   assert.equal(createRes.body.node.accessKeyMasked, 'GK9f••••ab');
   assert.equal('accessKey' in createRes.body.node, false);
   assert.equal('secretKey' in createRes.body.node, false);
 
   // In der DB liegt kein Klartext
   const storedRow = db._nodes.get('garage-eu-1');
+  assert.equal(storedRow.owner_scope, 'system');
   assert.ok(storedRow.access_key_enc.startsWith('v1:'));
   assert.ok(storedRow.secret_key_enc.startsWith('v1:'));
   assert.equal(storedRow.access_key_enc.includes('GK9f1234567890ab'), false);
   assert.equal(storedRow.secret_key_enc.includes('super-secret-value-xyz'), false);
 
-  // Status meldet driverId = s3 und storage:driver Capability
+  // Status meldet v0.3.0, driverId = s3, supportsSelfService = true
   const statusRes = await plugin.handleRequest(
     { method: 'GET', path: '/status', scope: 'system', params: {}, query: {}, body: undefined },
     ctx
   );
   assert.equal(statusRes.status, 200);
-  assert.equal(statusRes.body.version, '2.0.0');
+  assert.equal(statusRes.body.version, '0.3.0');
   assert.equal(statusRes.body.driverId, 's3');
+  assert.equal(statusRes.body.supportsSelfService, true);
   assert.equal(statusRes.body.capabilities['storage:driver'], true);
+  assert.equal(statusRes.body.nodeCounts.total, 1);
+  assert.equal(statusRes.body.nodeCounts.byoTotal, 0);
 
   // Nicht-Sysadmin wird mit 403 abgewiesen
   const nonAdminCtx = createSysadminCtx(db, { istSysadmin: false });
@@ -447,8 +598,334 @@ test('Node-CRUD verschlüsselt Zugangsdaten per AES-256-GCM, blockiert SSRF und 
       { method, path: removedPath, scope: 'system', params: {}, query: {}, body: {} },
       ctx
     );
-    assert.equal(res.status, 404, `${method} ${removedPath} muss in v2.0.0 404 zurückgeben`);
+    assert.equal(res.status, 404, `${method} ${removedPath} muss 404 zurückgeben`);
   }
+});
+
+test('BYO SSRF-Guard blockiert HTTP, private IPv4/IPv6-Netze und DNS-Rebinding auf private IPs', async () => {
+  const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
+  const db = createMockPluginDb();
+  const s3 = createMockS3Environment();
+  s3.ensureBucket('byo-bucket');
+
+  const plugin = serverMod.createStorageS3BackendPlugin({
+    env: TEST_ENV,
+    clientFactory: s3.clientFactory,
+    presignFn: s3.presignFn,
+    dnsLookup: async (hostname) => {
+      if (hostname === 'rebind-private.example.org') {
+        return [{ address: '10.0.0.42', family: 4 }];
+      }
+      if (hostname === 'rebind-v6-mapped.example.org') {
+        return [{ address: '::ffff:127.0.0.1', family: 6 }];
+      }
+      return [{ address: '203.0.113.10', family: 4 }];
+    },
+  });
+  plugin.providerManager.bindDbScope(db);
+
+  const blockedEndpoints = [
+    'http://s3.public.example.org',
+    'https://localhost:9000',
+    'https://127.0.0.1:9000',
+    'https://10.0.0.5:9000',
+    'https://172.16.12.3',
+    'https://192.168.1.10',
+    'https://169.254.169.254',
+    'https://100.64.0.1',
+    'https://[::1]:9000',
+    'https://[fd00:ec2::254]',
+    'https://user:pass@s3.public.example.org',
+    'https://rebind-private.example.org',
+    'https://rebind-v6-mapped.example.org',
+  ];
+
+  for (const endpoint of blockedEndpoints) {
+    const testResult = await plugin.storageDriver.testScopedNodeConfig({
+      ownerScope: 'club:club-eagles',
+      config: {
+        endpoint,
+        region: 'auto',
+        bucket: 'byo-bucket',
+        accessKeyId: 'BYOKEY123456',
+        secretAccessKey: 'BYOSECRET123456',
+      },
+    });
+    assert.equal(testResult.ok, false, `Endpoint "${endpoint}" muss blockiert werden`);
+
+    await assert.rejects(
+      () =>
+        plugin.storageDriver.upsertScopedNode({
+          ownerScope: 'club:club-eagles',
+          label: 'Blocked BYO',
+          config: {
+            endpoint,
+            region: 'auto',
+            bucket: 'byo-bucket',
+            accessKeyId: 'BYOKEY123456',
+            secretAccessKey: 'BYOSECRET123456',
+          },
+        }),
+      (err) => err?.statusCode === 400
+    );
+  }
+});
+
+test('BYO testScopedNodeConfig prüft Lesen/Schreiben/Löschen inkl. Probe-Cleanup & Secret-Redaction', async () => {
+  const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
+  const db = createMockPluginDb();
+  const s3 = createMockS3Environment();
+  s3.ensureBucket('eagles-r2-bucket');
+
+  const plugin = serverMod.createStorageS3BackendPlugin({
+    env: TEST_ENV,
+    clientFactory: s3.clientFactory,
+    presignFn: s3.presignFn,
+    dnsLookup: PUBLIC_DNS_LOOKUP,
+  });
+  plugin.providerManager.bindDbScope(db);
+
+  // 1. Club-Scope Probe
+  const clubRes = await plugin.storageDriver.testScopedNodeConfig({
+    ownerScope: 'club:club-eagles',
+    config: {
+      endpoint: 'https://eagles.r2.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'eagles-r2-bucket',
+      accessKeyId: 'EAGLESKEY999',
+      secretAccessKey: 'EAGLESSECRET999',
+      forcePathStyle: true,
+    },
+  });
+  assert.equal(clubRes.ok, true);
+  assert.match(clubRes.nachricht, /Lesen, Schreiben & Löschen verifiziert/);
+
+  const putCmd = s3.commandLog.find((c) => c.name === 'PutObjectCommand');
+  assert.ok(putCmd);
+  assert.match(putCmd.key, /^clubs\/club-eagles\/\.sidelineos-probe-[a-f0-9]{12}$/);
+  assert.equal(s3.buckets.get('eagles-r2-bucket').size, 0, 'Probe-Objekt muss restlos gelöscht sein');
+
+  // 2. User-Scope Probe
+  s3.commandLog.length = 0;
+  const userRes = await plugin.storageDriver.testScopedNodeConfig({
+    ownerScope: 'user:usr-coach-01',
+    config: {
+      endpoint: 'https://eagles.r2.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'eagles-r2-bucket',
+      accessKeyId: 'USERKEY999',
+      secretAccessKey: 'USERSECRET999',
+    },
+  });
+  assert.equal(userRes.ok, true);
+  const userPutCmd = s3.commandLog.find((c) => c.name === 'PutObjectCommand');
+  assert.match(userPutCmd.key, /^users\/usr-coach-01\/\.sidelineos-probe-[a-f0-9]{12}$/);
+  assert.equal(s3.buckets.get('eagles-r2-bucket').size, 0);
+
+  // 3. Geheimnis-Redaction bei S3-Fehler
+  s3.setCommandHook((name) => {
+    if (name === 'HeadBucketCommand') {
+      throw new Error('Unexpected error leaking SUPER_SECRET_TOKEN_XYZ in trace');
+    }
+  });
+  const redactedRes = await plugin.storageDriver.testScopedNodeConfig({
+    ownerScope: 'club:club-eagles',
+    config: {
+      endpoint: 'https://eagles.r2.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'eagles-r2-bucket',
+      accessKeyId: 'EAGLESKEY999',
+      secretAccessKey: 'SUPER_SECRET_TOKEN_XYZ',
+    },
+  });
+  s3.setCommandHook(null);
+  assert.equal(redactedRes.ok, false);
+  assert.equal(redactedRes.nachricht.includes('SUPER_SECRET_TOKEN_XYZ'), false);
+  assert.ok(redactedRes.nachricht.includes('••••'));
+});
+
+test('BYO upsertScopedNode, deleteScopedNode, strikte Scope-Isolation & Sysadmin-Schutz', async () => {
+  const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
+  const db = createMockPluginDb();
+  const s3 = createMockS3Environment();
+  s3.ensureBucket('system-main');
+  s3.ensureBucket('eagles-byo');
+
+  const plugin = serverMod.createStorageS3BackendPlugin({
+    env: TEST_ENV,
+    clientFactory: s3.clientFactory,
+    presignFn: s3.presignFn,
+    dnsLookup: PUBLIC_DNS_LOOKUP,
+  });
+  const sysCtx = createSysadminCtx(db);
+
+  // System-Node anlegen
+  await plugin.handleRequest(
+    {
+      method: 'POST',
+      path: '/nodes',
+      scope: 'system',
+      params: {},
+      query: {},
+      body: {
+        nodeId: 'garage-sys-1',
+        label: 'System Garage',
+        endpoint: 'https://s3.system.example.org',
+        region: 'garage',
+        bucket: 'system-main',
+        accessKey: 'SYSKEY123456',
+        secretKey: 'SYSSECRET123456',
+        isDefault: true,
+      },
+    },
+    sysCtx
+  );
+
+  // 1. Club legt eigenen BYO-Node mit automatisch generierter ID an
+  const createdByo = await plugin.storageDriver.upsertScopedNode({
+    ownerScope: 'club:club-eagles',
+    label: 'Eagles R2 Bucket',
+    config: {
+      endpoint: 'https://eagles.r2.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'eagles-byo',
+      accessKeyId: 'EAGLESACCESS1234',
+      secretAccessKey: 'EAGLESSECRET1234',
+      forcePathStyle: true,
+    },
+  });
+  assert.match(createdByo.nodeId, /^byo-[a-f0-9]{12}$/);
+  assert.equal(createdByo.qualifiedNodeId, `s3:${createdByo.nodeId}`);
+  assert.equal(createdByo.ownerScope, 'club:club-eagles');
+  assert.equal(createdByo.isDefault, false);
+
+  // Verschlüsselt gespeichert
+  const rawByoRow = db._nodes.get(createdByo.nodeId);
+  assert.equal(rawByoRow.owner_scope, 'club:club-eagles');
+  assert.ok(rawByoRow.access_key_enc.startsWith('v1:'));
+  assert.ok(rawByoRow.secret_key_enc.startsWith('v1:'));
+  assert.equal(rawByoRow.secret_key_enc.includes('EAGLESSECRET1234'), false);
+
+  // listNodes() liefert System- und BYO-Nodes inkl. ownerScope
+  const allDriverNodes = await plugin.storageDriver.listNodes();
+  assert.equal(allDriverNodes.length, 2);
+  assert.equal(allDriverNodes[0].ownerScope, 'system');
+  assert.equal(allDriverNodes[1].ownerScope, 'club:club-eagles');
+
+  // Client für BYO-Node aufwärmen (reguläre Driver-Operation funktioniert mit s3:byo-...)
+  const byoHealth = await plugin.storageDriver.healthCheck(createdByo.qualifiedNodeId);
+  assert.equal(byoHealth.ok, true);
+  assert.ok(plugin.providerManager.getCachedClientNodeIds().includes(createdByo.nodeId));
+
+  // 2. Owner aktualisiert BYO-Node ohne neue Secrets -> bestehende Secrets bleiben erhalten & Cache invalidiert
+  const originalSecretEnc = rawByoRow.secret_key_enc;
+  const updatedByo = await plugin.storageDriver.upsertScopedNode({
+    ownerScope: 'club:club-eagles',
+    nodeId: createdByo.qualifiedNodeId,
+    label: 'Eagles R2 Bucket Renamed',
+    config: {
+      endpoint: 'https://eagles.r2.cloudflarestorage.com',
+      region: 'weur',
+      bucket: 'eagles-byo',
+      forcePathStyle: true,
+    },
+  });
+  assert.equal(updatedByo.label, 'Eagles R2 Bucket Renamed');
+  assert.equal(updatedByo.region, 'weur');
+  assert.equal(db._nodes.get(createdByo.nodeId).secret_key_enc, originalSecretEnc);
+  assert.equal(plugin.providerManager.getCachedClientNodeIds().includes(createdByo.nodeId), false);
+
+  // 3. Fremder Scope darf BYO-Node weder überschreiben noch löschen (403 BYO_NODE_SCOPE_MISMATCH)
+  await assert.rejects(
+    () =>
+      plugin.storageDriver.upsertScopedNode({
+        ownerScope: 'club:club-sharks',
+        nodeId: createdByo.nodeId,
+        label: 'Hijack Attempt',
+        config: {
+          endpoint: 'https://sharks.r2.cloudflarestorage.com',
+          region: 'auto',
+          bucket: 'eagles-byo',
+          accessKeyId: 'SHARKKEY1234',
+          secretAccessKey: 'SHARKSEC1234',
+        },
+      }),
+    (err) => err?.code === 'BYO_NODE_SCOPE_MISMATCH' && err?.statusCode === 403
+  );
+
+  await assert.rejects(
+    () =>
+      plugin.storageDriver.deleteScopedNode({
+        ownerScope: 'user:usr-attacker',
+        nodeId: createdByo.nodeId,
+      }),
+    (err) => err?.code === 'BYO_NODE_SCOPE_MISMATCH' && err?.statusCode === 403
+  );
+
+  // 4. Sysadmin-Routen verweigern Mutationen an BYO-Nodes (403 BYO_NODE_MANAGED_BY_OWNER)
+  const putByo = await plugin.handleRequest(
+    {
+      method: 'PUT',
+      path: `/nodes/${createdByo.nodeId}`,
+      scope: 'system',
+      params: {},
+      query: {},
+      body: {
+        label: 'Sysadmin Overwrite',
+        endpoint: 'https://eagles.r2.cloudflarestorage.com',
+        region: 'auto',
+        bucket: 'eagles-byo',
+      },
+    },
+    sysCtx
+  );
+  assert.equal(putByo.status, 403);
+  assert.equal(putByo.body.code, 'BYO_NODE_MANAGED_BY_OWNER');
+
+  const defaultByo = await plugin.handleRequest(
+    {
+      method: 'POST',
+      path: `/nodes/${createdByo.nodeId}/default`,
+      scope: 'system',
+      params: {},
+      query: {},
+      body: {},
+    },
+    sysCtx
+  );
+  assert.equal(defaultByo.status, 403);
+  assert.equal(defaultByo.body.code, 'BYO_NODE_MANAGED_BY_OWNER');
+
+  const delByoAsAdmin = await plugin.handleRequest(
+    {
+      method: 'DELETE',
+      path: `/nodes/${createdByo.nodeId}`,
+      scope: 'system',
+      params: {},
+      query: {},
+      body: undefined,
+    },
+    sysCtx
+  );
+  assert.equal(delByoAsAdmin.status, 403);
+  assert.equal(delByoAsAdmin.body.code, 'BYO_NODE_MANAGED_BY_OWNER');
+
+  // Status zählt System-Nodes und BYO-Nodes sauber getrennt
+  const statusRes = await plugin.handleRequest(
+    { method: 'GET', path: '/status', scope: 'system', params: {}, query: {}, body: undefined },
+    sysCtx
+  );
+  assert.equal(statusRes.body.nodeCounts.total, 1);
+  assert.equal(statusRes.body.nodeCounts.byoTotal, 1);
+  assert.equal(statusRes.body.nodeCounts.byoClub, 1);
+  assert.equal(statusRes.body.nodeCounts.byoUser, 0);
+
+  // 5. Rechtmäßiger Besitzer löscht eigenen BYO-Node
+  await plugin.storageDriver.deleteScopedNode({
+    ownerScope: 'club:club-eagles',
+    nodeId: createdByo.qualifiedNodeId,
+  });
+  assert.equal(db._nodes.has(createdByo.nodeId), false);
 });
 
 test('StorageDriverAdapter (s3): alle Datenhandling-, Presign-, Multipart-Methoden & Client-Cache-Invalidierung', async () => {
@@ -461,6 +938,7 @@ test('StorageDriverAdapter (s3): alle Datenhandling-, Presign-, Multipart-Method
     env: TEST_ENV,
     clientFactory: s3.clientFactory,
     presignFn: s3.presignFn,
+    dnsLookup: PUBLIC_DNS_LOOKUP,
   });
   const ctx = createSysadminCtx(db);
 
@@ -492,6 +970,7 @@ test('StorageDriverAdapter (s3): alle Datenhandling-, Presign-, Multipart-Method
   assert.equal(nodes.length, 1);
   assert.equal(nodes[0].qualifiedNodeId, 's3:garage-eu-1');
   assert.equal(nodes[0].driverId, 's3');
+  assert.equal(nodes[0].ownerScope, 'system');
 
   const health = await driver.healthCheck('s3:garage-eu-1');
   assert.equal(health.ok, true);
@@ -499,7 +978,7 @@ test('StorageDriverAdapter (s3): alle Datenhandling-, Presign-, Multipart-Method
 
   // 2. writeObjectStream -> statObject -> listObjects -> readObjectStream
   const key = 'clubs/club-eagles/video/clip.mp4';
-  const payload = new TextEncoder().encode('s3-driver-v2-payload');
+  const payload = new TextEncoder().encode('s3-driver-v3-payload');
   const written = await driver.writeObjectStream({
     nodeId: 's3:garage-eu-1',
     key,
@@ -522,7 +1001,7 @@ test('StorageDriverAdapter (s3): alle Datenhandling-, Presign-, Multipart-Method
   assert.equal(listed.objects[0].key, key);
 
   const readBack = await driver.readObjectStream({ nodeId: 's3:garage-eu-1', key });
-  assert.equal(new TextDecoder().decode(readBack.body), 's3-driver-v2-payload');
+  assert.equal(new TextDecoder().decode(readBack.body), 's3-driver-v3-payload');
 
   // 3. Presign Upload & Download wiederverwenden gecachten S3Client
   const up = await driver.presignUpload({
@@ -608,6 +1087,7 @@ test('Legacy-Cleanup-Queue (v1.x Altbestand) kann kontrolliert geleert werden', 
     env: TEST_ENV,
     clientFactory: s3.clientFactory,
     presignFn: s3.presignFn,
+    dnsLookup: PUBLIC_DNS_LOOKUP,
   });
   const ctx = createSysadminCtx(db);
 
@@ -660,7 +1140,7 @@ test('Legacy-Cleanup-Queue (v1.x Altbestand) kann kontrolliert geleert werden', 
   assert.equal(drainRes.body.remaining, 0);
 });
 
-test('Packaging-Skript & GitHub-Release-Workflow erzeugen valides storage-s3.tar.gz (v2.0.0)', async () => {
+test('Packaging-Skript & GitHub-Release-Workflow erzeugen valides storage-s3.tar.gz (v0.3.0)', async () => {
   const { packPlugin } = await import(path.join(ROOT_DIR, 'scripts/pack.mjs'));
   const result = await packPlugin();
   assert.equal(result.bundleName, 'storage-s3.tar.gz');
@@ -674,11 +1154,12 @@ test('Packaging-Skript & GitHub-Release-Workflow erzeugen valides storage-s3.tar
   assert.ok(tarText.includes('dist/server.js'));
   assert.ok(tarText.includes('migrations/001_storage_s3_schema.sql'));
   assert.ok(tarText.includes('migrations/002_storage_quota_policies.sql'));
+  assert.ok(tarText.includes('migrations/003_storage_s3_byo_owner_scope.sql'));
 
   const packagedManifest = JSON.parse(
     await fs.readFile(path.join(ROOT_DIR, 'build-release/plugin.json'), 'utf8')
   );
-  assert.equal(packagedManifest.version, '2.0.0');
+  assert.equal(packagedManifest.version, '0.3.0');
   assert.deepEqual(packagedManifest.permissions, [
     'db:plugin-schema',
     'ui:system-panel',

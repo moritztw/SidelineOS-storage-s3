@@ -209,6 +209,21 @@ declare module '@sidelineos/plugin-sdk' {
 
   export type StorageDriverNodeStatus = 'ACTIVE' | 'DRAINING' | 'READONLY';
 
+  export type StorageNodeOwnerScope = 'system' | `club:${string}` | `user:${string}`;
+
+  export type ByoOwnerScope = `club:${string}` | `user:${string}`;
+
+  export interface StorageDriverConfigField {
+    key: string;
+    label: string;
+    labelEn?: string;
+    type: 'text' | 'url' | 'password' | 'boolean' | 'select';
+    required: boolean;
+    placeholder?: string;
+    secret?: boolean;
+    options?: Array<{ value: string; label: string }>;
+  }
+
   export interface StorageDriverCapabilities {
     directPresignedUrls: boolean;
     multipartUpload: boolean;
@@ -221,6 +236,7 @@ declare module '@sidelineos/plugin-sdk' {
     label: string;
     status: StorageDriverNodeStatus;
     isDefault: boolean;
+    ownerScope?: StorageNodeOwnerScope;
     endpoint?: string;
     region?: string;
     bucket?: string;
@@ -244,6 +260,8 @@ declare module '@sidelineos/plugin-sdk' {
     readonly driverId: string;
     readonly label: string;
     readonly capabilities: StorageDriverCapabilities;
+    readonly supportsSelfService?: boolean;
+    readonly configSchema?: readonly StorageDriverConfigField[];
 
     listNodes(): Promise<StorageDriverNodeDescriptor[]>;
     healthCheck(nodeId?: string): Promise<{ ok: boolean; nachricht: string; latencyMs?: number }>;
@@ -265,6 +283,21 @@ declare module '@sidelineos/plugin-sdk' {
       contentType?: string;
     }): Promise<{ key: string; size: number; etag?: string }>;
     deleteObject(params: { nodeId: string; key: string }): Promise<void>;
+
+    testScopedNodeConfig?(params: {
+      ownerScope: `club:${string}` | `user:${string}`;
+      config: Record<string, unknown>;
+    }): Promise<{ ok: boolean; nachricht: string; latencyMs?: number }>;
+    upsertScopedNode?(params: {
+      ownerScope: `club:${string}` | `user:${string}`;
+      nodeId?: string;
+      label: string;
+      config: Record<string, unknown>;
+    }): Promise<StorageDriverNodeDescriptor>;
+    deleteScopedNode?(params: {
+      ownerScope: `club:${string}` | `user:${string}`;
+      nodeId: string;
+    }): Promise<void>;
 
     presignUpload?(params: {
       nodeId: string;

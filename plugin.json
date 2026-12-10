@@ -1,8 +1,8 @@
 {
   "id": "storage-s3",
   "name": "S3 Storage Driver",
-  "kurzbeschreibung": "Bindet AWS S3-, Cloudflare R2-, MinIO- und Garage-Nodes als Storage-Driver für SidelineOS-storage an.",
-  "version": "2.0.0",
+  "kurzbeschreibung": "Bindet AWS S3-, Cloudflare R2-, MinIO- und Garage-Nodes (System & Self-Service BYO) als Storage-Driver für SidelineOS-storage an.",
+  "version": "0.3.0",
   "sdkVersion": "2.0",
   "minCoreVersion": "0.2.0",
   "author": "moritztw",

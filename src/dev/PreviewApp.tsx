@@ -32,6 +32,7 @@ function createInitialPreviewStore(): PreviewStore {
     {
       nodeId: 'garage-eu-1',
       qualifiedNodeId: 's3:garage-eu-1',
+      ownerScope: 'system',
       label: 'Garage EU Primary (Frankfurt)',
       endpoint: 'https://s3.garage-eu1.sideline.internal',
       region: 'garage',
@@ -46,6 +47,7 @@ function createInitialPreviewStore(): PreviewStore {
     {
       nodeId: 'r2-archive',
       qualifiedNodeId: 's3:r2-archive',
+      ownerScope: 'system',
       label: 'Cloudflare R2 Cold Archive',
       endpoint: 'https://8a41f90c2b1e.r2.cloudflarestorage.com',
       region: 'auto',
@@ -60,6 +62,7 @@ function createInitialPreviewStore(): PreviewStore {
     {
       nodeId: 'minio-legacy',
       qualifiedNodeId: 's3:minio-legacy',
+      ownerScope: 'system',
       label: 'MinIO Legacy Rack B',
       endpoint: 'https://minio-b.sideline.internal:9000',
       region: 'eu-central-1',
@@ -70,6 +73,36 @@ function createInitialPreviewStore(): PreviewStore {
       isDefault: false,
       status: 'DRAINING',
       createdAt: new Date(now - 90 * 86_400_000).toISOString(),
+    },
+    {
+      nodeId: 'byo-a1b2c3d4e5f6',
+      qualifiedNodeId: 's3:byo-a1b2c3d4e5f6',
+      ownerScope: 'club:club-eagles',
+      label: 'Eagles Cloudflare R2 Bucket',
+      endpoint: 'https://eagles-media.r2.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'eagles-sideline-media',
+      accessKeyMasked: 'EAGL••••7f',
+      hasSecretKey: true,
+      forcePathStyle: true,
+      isDefault: false,
+      status: 'ACTIVE',
+      createdAt: new Date(now - 4 * 86_400_000).toISOString(),
+    },
+    {
+      nodeId: 'byo-998877665544',
+      qualifiedNodeId: 's3:byo-998877665544',
+      ownerScope: 'user:usr-coach-01',
+      label: 'Coach Private Hetzner S3',
+      endpoint: 'https://fsn1.your-objectstorage.com',
+      region: 'fsn1',
+      bucket: 'coach-tactics-archive',
+      accessKeyMasked: 'HTZN••••19',
+      hasSecretKey: true,
+      forcePathStyle: true,
+      isDefault: false,
+      status: 'ACTIVE',
+      createdAt: new Date(now - 2 * 86_400_000).toISOString(),
     },
   ];
 
@@ -133,6 +166,8 @@ export function PreviewApp() {
       const capabilities: Partial<Record<PrivilegiertePluginPermission, boolean>> = {
         'storage:driver': true,
       };
+      const systemNodes = store.nodes.filter((n) => n.ownerScope === 'system');
+      const byoNodes = store.nodes.filter((n) => n.ownerScope !== 'system');
       return jsonResponse({
         pluginId: plugin.manifest.id,
         version: plugin.manifest.version,
@@ -142,15 +177,19 @@ export function PreviewApp() {
           directPresignedUrls: true,
           multipartUpload: true,
         },
+        supportsSelfService: true,
         encryptionKeySource: 'SESSION_SECRET',
         capabilities,
         nodeCounts: {
-          total: store.nodes.length,
-          active: store.nodes.filter((n) => n.status === 'ACTIVE').length,
-          draining: store.nodes.filter((n) => n.status === 'DRAINING').length,
-          readonly: store.nodes.filter((n) => n.status === 'READONLY').length,
+          total: systemNodes.length,
+          active: systemNodes.filter((n) => n.status === 'ACTIVE').length,
+          draining: systemNodes.filter((n) => n.status === 'DRAINING').length,
+          readonly: systemNodes.filter((n) => n.status === 'READONLY').length,
+          byoTotal: byoNodes.length,
+          byoClub: byoNodes.filter((n) => n.ownerScope.startsWith('club:')).length,
+          byoUser: byoNodes.filter((n) => n.ownerScope.startsWith('user:')).length,
         },
-        defaultNodeId: store.nodes.find((n) => n.isDefault)?.nodeId ?? null,
+        defaultNodeId: systemNodes.find((n) => n.isDefault)?.nodeId ?? null,
         pendingCleanupCount: store.cleanupQueue.length,
         dueCleanupCount: store.cleanupQueue.filter(
           (e) => new Date(e.nextRetryAt).getTime() <= Date.now()
@@ -174,13 +213,17 @@ export function PreviewApp() {
       if (store.nodes.some((n) => n.nodeId === nodeId)) {
         return jsonResponse({ fehler: `Node "${nodeId}" existiert bereits.` }, 409);
       }
-      const isDefault = Boolean(input.isDefault) || store.nodes.length === 0;
+      const systemCount = store.nodes.filter((n) => n.ownerScope === 'system').length;
+      const isDefault = Boolean(input.isDefault) || systemCount === 0;
       if (isDefault) {
-        store.nodes = store.nodes.map((n) => ({ ...n, isDefault: false }));
+        store.nodes = store.nodes.map((n) =>
+          n.ownerScope === 'system' ? { ...n, isDefault: false } : n
+        );
       }
       const created: StorageNodePublicDTO = {
         nodeId,
         qualifiedNodeId: `s3:${nodeId}`,
+        ownerScope: 'system',
         label: String(input.label ?? nodeId),
         endpoint: String(input.endpoint ?? ''),
         region: String(input.region ?? 'auto'),
@@ -218,13 +261,24 @@ export function PreviewApp() {
       const nodeId = decodeURIComponent(defaultMatch[1]);
       const target = store.nodes.find((n) => n.nodeId === nodeId);
       if (!target) return jsonResponse({ fehler: 'Node nicht gefunden.' }, 404);
+      if (target.ownerScope !== 'system') {
+        return jsonResponse(
+          {
+            fehler: `BYO-Node "${nodeId}" gehört zu Scope "${target.ownerScope}" und ist hier schreibgeschützt.`,
+            code: 'BYO_NODE_MANAGED_BY_OWNER',
+          },
+          403
+        );
+      }
       if (target.status !== 'ACTIVE') {
         return jsonResponse(
           { fehler: 'Nur ein ACTIVE-Node kann als Standard gesetzt werden.' },
           409
         );
       }
-      store.nodes = store.nodes.map((n) => ({ ...n, isDefault: n.nodeId === nodeId }));
+      store.nodes = store.nodes.map((n) =>
+        n.ownerScope === 'system' ? { ...n, isDefault: n.nodeId === nodeId } : n
+      );
       return jsonResponse({ node: store.nodes.find((n) => n.nodeId === nodeId) });
     }
 
@@ -234,11 +288,22 @@ export function PreviewApp() {
       const nodeId = decodeURIComponent(nodeMatch[1]);
       const existing = store.nodes.find((n) => n.nodeId === nodeId);
       if (!existing) return jsonResponse({ fehler: 'Node nicht gefunden.' }, 404);
+      if (existing.ownerScope !== 'system') {
+        return jsonResponse(
+          {
+            fehler: `BYO-Node "${nodeId}" gehört zu Scope "${existing.ownerScope}" und ist hier schreibgeschützt.`,
+            code: 'BYO_NODE_MANAGED_BY_OWNER',
+          },
+          403
+        );
+      }
 
       if (method === 'PUT' || method === 'PATCH') {
         const input = body as unknown as StorageNodeUpsertInput;
         if (input.isDefault) {
-          store.nodes = store.nodes.map((n) => ({ ...n, isDefault: false }));
+          store.nodes = store.nodes.map((n) =>
+            n.ownerScope === 'system' ? { ...n, isDefault: false } : n
+          );
         }
         const updated: StorageNodePublicDTO = {
           ...existing,
@@ -262,7 +327,8 @@ export function PreviewApp() {
       }
 
       if (method === 'DELETE') {
-        if (existing.isDefault && store.nodes.length > 1) {
+        const systemCount = store.nodes.filter((n) => n.ownerScope === 'system').length;
+        if (existing.isDefault && systemCount > 1) {
           return jsonResponse(
             {
               fehler:
@@ -321,6 +387,7 @@ export function PreviewApp() {
       label: n.label,
       status: n.status,
       isDefault: n.isDefault,
+      ownerScope: n.ownerScope,
       endpoint: n.endpoint,
       region: n.region,
       bucket: n.bucket,
@@ -330,8 +397,72 @@ export function PreviewApp() {
         {
           call: 'storageDriver.listNodes()',
           driverId: 's3',
+          supportsSelfService: true,
           capabilities: { directPresignedUrls: true, multipartUpload: true },
           result: descriptors,
+        },
+        null,
+        2
+      )
+    );
+  };
+
+  const runShowConfigSchema = () => {
+    setDriverOutput(
+      JSON.stringify(
+        {
+          property: 'storageDriver.configSchema',
+          supportsSelfService: true,
+          fields: [
+            {
+              key: 'endpoint',
+              label: 'S3-Endpoint-URL (HTTPS)',
+              labelEn: 'S3 Endpoint URL (HTTPS)',
+              type: 'url',
+              required: true,
+              placeholder: 'https://<account>.r2.cloudflarestorage.com',
+            },
+            {
+              key: 'region',
+              label: 'Region',
+              labelEn: 'Region',
+              type: 'text',
+              required: false,
+              placeholder: 'auto oder eu-central-1',
+            },
+            {
+              key: 'bucket',
+              label: 'Bucket-Name',
+              labelEn: 'Bucket Name',
+              type: 'text',
+              required: true,
+              placeholder: 'mein-sidelineos-bucket',
+            },
+            {
+              key: 'accessKeyId',
+              label: 'Access Key ID',
+              labelEn: 'Access Key ID',
+              type: 'text',
+              required: true,
+              placeholder: 'AKIA… / R2 Access Key',
+            },
+            {
+              key: 'secretAccessKey',
+              label: 'Secret Access Key',
+              labelEn: 'Secret Access Key',
+              type: 'password',
+              required: true,
+              secret: true,
+              placeholder: 'Wird verschlüsselt gespeichert',
+            },
+            {
+              key: 'forcePathStyle',
+              label: 'Force Path-Style (empfohlen für R2, MinIO & Garage)',
+              labelEn: 'Force Path-Style (recommended for R2, MinIO & Garage)',
+              type: 'boolean',
+              required: false,
+            },
+          ],
         },
         null,
         2
@@ -487,6 +618,15 @@ export function PreviewApp() {
                 >
                   <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>listNodes() ausführen</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={runShowConfigSchema}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-sl-border bg-sl-elevated/60 px-3.5 py-2 text-xs font-medium text-sl-primary transition-colors hover:bg-sl-elevated whitespace-nowrap shrink-0"
+                >
+                  <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>BYO configSchema</span>
                 </button>
 
                 <div className="flex items-center gap-2">

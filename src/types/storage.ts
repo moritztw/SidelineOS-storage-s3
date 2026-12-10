@@ -2,6 +2,7 @@ import type {
   PrivilegiertePluginPermission,
   StorageDriverCapabilities,
   StorageDriverNodeStatus,
+  StorageNodeOwnerScope,
 } from '@sidelineos/plugin-sdk';
 
 export type StorageNodeStatus = StorageDriverNodeStatus;
@@ -11,6 +12,7 @@ export type StorageProviderPresetId = 'aws-s3' | 'cloudflare-r2' | 'minio' | 'ga
 /** Datenbankzeile aus `plugin_storage_s3.storage_nodes`. */
 export interface StorageNodeRow {
   node_id: string;
+  owner_scope?: StorageNodeOwnerScope;
   label: string;
   endpoint: string;
   region: string;
@@ -27,6 +29,7 @@ export interface StorageNodeRow {
 export interface StorageNodePublicDTO {
   nodeId: string;
   qualifiedNodeId: string;
+  ownerScope: StorageNodeOwnerScope;
   label: string;
   endpoint: string;
   region: string;
@@ -39,7 +42,7 @@ export interface StorageNodePublicDTO {
   createdAt: string;
 }
 
-/** Eingabe zum Anlegen oder Bearbeiten eines S3-Storage-Nodes. */
+/** Eingabe zum Anlegen oder Bearbeiten eines System-S3-Storage-Nodes. */
 export interface StorageNodeUpsertInput {
   nodeId: string;
   label: string;
@@ -56,6 +59,7 @@ export interface StorageNodeUpsertInput {
 /** Entschlüsselte Laufzeit-Konfiguration (verlässt niemals den Server). */
 export interface ResolvedStorageNodeConfig {
   nodeId: string;
+  ownerScope: StorageNodeOwnerScope;
   label: string;
   endpoint: string;
   region: string;
@@ -111,6 +115,7 @@ export interface PluginStatusDTO {
   driverId: string;
   driverLabel: string;
   driverCapabilities: StorageDriverCapabilities;
+  supportsSelfService: boolean;
   encryptionKeySource: 'STORAGE_ENCRYPTION_KEY' | 'SESSION_SECRET' | 'EPHEMERAL_FALLBACK';
   capabilities: Partial<Record<PrivilegiertePluginPermission, boolean>>;
   nodeCounts: {
@@ -118,6 +123,9 @@ export interface PluginStatusDTO {
     active: number;
     draining: number;
     readonly: number;
+    byoTotal: number;
+    byoClub: number;
+    byoUser: number;
   };
   defaultNodeId: string | null;
   pendingCleanupCount: number;

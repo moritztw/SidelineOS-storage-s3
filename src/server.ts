@@ -8,6 +8,7 @@ import type {
 } from '@sidelineos/plugin-sdk';
 import sql001 from '../migrations/001_storage_s3_schema.sql';
 import sql002 from '../migrations/002_storage_quota_policies.sql';
+import sql003 from '../migrations/003_storage_s3_byo_owner_scope.sql';
 import { manifest } from './manifest';
 import { detectEncryptionKeySource, type CryptoEnv } from './services/crypto';
 import { createS3StorageDriver } from './services/s3Driver';
@@ -56,10 +57,10 @@ function errorResponse(err: unknown): PluginBackendAntwort {
 }
 
 /**
- * Factory für das reine `storage-s3` Storage-Driver-Backend-Plugin (`v2.0.0`).
- * Exportiert ausschließlich `storageDriver: StorageDriverAdapter` (`driverId: 's3'`)
- * und stellt die S3-Node-Administration sowie einen Drain-Endpunkt für etwaige
- * Legacy-Einträge in `plugin_storage_s3.cleanup_queue` bereit.
+ * Factory für das `storage-s3` Storage-Driver-Backend-Plugin (`v0.3.0`).
+ * Exportiert `storageDriver: StorageDriverAdapter` (`driverId: 's3'`, `supportsSelfService: true`)
+ * und stellt die System-S3-Node-Administration, eine Nur-Lese-Übersicht über BYO-Nodes
+ * sowie einen Drain-Endpunkt für etwaige Legacy-Einträge in `plugin_storage_s3.cleanup_queue` bereit.
  */
 export function createStorageS3BackendPlugin(
   options: StorageProviderManagerOptions = {}
@@ -95,10 +96,12 @@ export function createStorageS3BackendPlugin(
     try {
       // ---- Status & Driver-Capability-Diagnose ----
       if (method === 'GET' && (path === '/' || path === '/status')) {
-        const [nodes, queue] = await Promise.all([
+        const [allNodes, queue] = await Promise.all([
           listStorageNodes(ctx.db, env),
           listCleanupQueue(ctx.db, 500),
         ]);
+        const systemNodes = allNodes.filter((n) => n.ownerScope === 'system');
+        const byoNodes = allNodes.filter((n) => n.ownerScope !== 'system');
         const capabilities: Partial<Record<PrivilegiertePluginPermission, boolean>> = {};
         for (const cap of REQUIRED_PRIVILEGED_CAPS) {
           capabilities[cap] = ctx.hasApprovedCapability(cap);
@@ -109,15 +112,19 @@ export function createStorageS3BackendPlugin(
           driverId: storageDriver.driverId,
           driverLabel: storageDriver.label,
           driverCapabilities: storageDriver.capabilities,
+          supportsSelfService: Boolean(storageDriver.supportsSelfService),
           encryptionKeySource: detectEncryptionKeySource(env),
           capabilities,
           nodeCounts: {
-            total: nodes.length,
-            active: nodes.filter((n) => n.status === 'ACTIVE').length,
-            draining: nodes.filter((n) => n.status === 'DRAINING').length,
-            readonly: nodes.filter((n) => n.status === 'READONLY').length,
+            total: systemNodes.length,
+            active: systemNodes.filter((n) => n.status === 'ACTIVE').length,
+            draining: systemNodes.filter((n) => n.status === 'DRAINING').length,
+            readonly: systemNodes.filter((n) => n.status === 'READONLY').length,
+            byoTotal: byoNodes.length,
+            byoClub: byoNodes.filter((n) => n.ownerScope.startsWith('club:')).length,
+            byoUser: byoNodes.filter((n) => n.ownerScope.startsWith('user:')).length,
           },
-          defaultNodeId: nodes.find((n) => n.isDefault)?.nodeId ?? null,
+          defaultNodeId: systemNodes.find((n) => n.isDefault)?.nodeId ?? null,
           pendingCleanupCount: queue.length,
           dueCleanupCount: queue.filter((q) => q.isDue).length,
           envFallbackConfigured: providerManager.hasEnvFallbackConfigured(),
@@ -213,6 +220,10 @@ export function createStorageS3BackendPlugin(
       {
         name: '002_storage_quota_policies.sql',
         sql: sql002,
+      },
+      {
+        name: '003_storage_s3_byo_owner_scope.sql',
+        sql: sql003,
       },
     ],
     storageDriver,
