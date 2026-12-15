@@ -16,20 +16,20 @@ const WOERTERBUCH = {
     noneConfigured: 'Nicht gesetzt',
 
     // BYO Self-Service Read-Only Section
-    byoNodesTitle: 'BYO-Storage-Nodes (Vereine & Benutzer)',
+    byoNodesTitle: 'BYO-Storage-Nodes (Spaces & Benutzer)',
     byoNodesSubtitle:
-      'Diese S3-Nodes wurden per Self-Service über SidelineOS-storage angelegt. Sie werden hier ausschließlich schreibgeschützt angezeigt und von ihren jeweiligen Besitzern verwaltet.',
+      'Diese S3-Nodes wurden per Self-Service über SidelineOS-storage angelegt. Ein Space oder Benutzer kann mehrere BYO-Pools betreiben; sie werden hier ausschließlich schreibgeschützt angezeigt.',
     byoEmptyNotice:
-      'BYO Self-Service ist aktiv (driverId: s3). Vereins- und benutzereigene S3-Nodes werden von Berechtigten direkt in SidelineOS-storage angelegt und erscheinen hier anschließend schreibgeschützt.',
+      'BYO Self-Service ist aktiv (driverId: s3). Space- und benutzereigene S3-Nodes werden von Berechtigten direkt in SidelineOS-storage angelegt und erscheinen hier anschließend schreibgeschützt.',
     byoReadOnlyTag: 'Nur Lesen',
     colOwnerScope: 'Eigentümer-Scope',
-    byoScopeClub: 'Verein',
+    byoScopeSpace: 'Space',
     byoScopeUser: 'Benutzer',
 
     // Central Storage & Quotas notice
-    centralStorageNoticeTitle: 'Quotas, Verbrauchsabgleich & Vereins-Migrationen',
+    centralStorageNoticeTitle: 'Quotas, Verbrauchsabgleich & Multi-Pool-Migrationen',
     centralStorageNoticeDesc:
-      'Dieses Plugin bindet ausschließlich S3-kompatible Nodes als Storage-Driver (driverId: s3) an. Vereins-Quotas, Standard-Limits, Verbrauchsabgleiche und Migrationen werden zentral im Basis-Plugin „Storage & Quotas“ verwaltet.',
+      'Dieses Plugin bindet ausschließlich S3-kompatible Nodes als Storage-Driver (driverId: s3) an. Space- & Benutzer-Quotas, Pool-Zuordnungen, Verbrauchsabgleiche und Migrationen werden zentral im Basis-Plugin „Storage & Quotas“ verwaltet.',
     centralStorageNoticeLink: 'Zu Storage & Quotas öffnen',
 
     // Capability warnings
@@ -113,19 +113,19 @@ const WOERTERBUCH = {
     driverCapabilitiesSummary: 'Presigned URLs · Multipart · BYO Self-Service',
     noneConfigured: 'Not set',
 
-    byoNodesTitle: 'BYO Storage Nodes (Clubs & Users)',
+    byoNodesTitle: 'BYO Storage Nodes (Spaces & Users)',
     byoNodesSubtitle:
-      'These S3 nodes were provisioned via Self-Service in SidelineOS-storage. They are shown read-only here and managed exclusively by their owners.',
+      'These S3 nodes were provisioned via Self-Service in SidelineOS-storage. Spaces and users can attach multiple BYO pools; they are shown read-only here and managed exclusively by their owners.',
     byoEmptyNotice:
-      'BYO Self-Service is enabled (driverId: s3). Club- and user-owned S3 nodes are managed directly in SidelineOS-storage and will appear here read-only.',
+      'BYO Self-Service is enabled (driverId: s3). Space- and user-owned S3 nodes are managed directly in SidelineOS-storage and will appear here read-only.',
     byoReadOnlyTag: 'Read-Only',
     colOwnerScope: 'Owner Scope',
-    byoScopeClub: 'Club',
+    byoScopeSpace: 'Space',
     byoScopeUser: 'User',
 
-    centralStorageNoticeTitle: 'Quotas, Usage Reconciliation & Club Migrations',
+    centralStorageNoticeTitle: 'Quotas, Usage Reconciliation & Multi-Pool Migrations',
     centralStorageNoticeDesc:
-      'This plugin acts purely as the S3 storage driver (driverId: s3). Club quotas, default limits, usage reconciliation, and migrations are managed centrally in the "Storage & Quotas" base plugin.',
+      'This plugin acts purely as the S3 storage driver (driverId: s3). Space & user quotas, pool routing, usage reconciliation, and migrations are managed centrally in the "Storage & Quotas" base plugin.',
     centralStorageNoticeLink: 'Open Storage & Quotas',
 
     capabilityMissingTitle: 'Storage driver capability not yet approved',

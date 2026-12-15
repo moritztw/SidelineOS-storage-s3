@@ -534,8 +534,8 @@ export function StorageNodesPanel({
                 </thead>
                 <tbody className="divide-y divide-sl-border">
                   {byoNodes.map((node) => {
-                    const isClub = node.ownerScope.startsWith('club:');
-                    const scopeTypeLabel = isClub ? t('byoScopeClub') : t('byoScopeUser');
+                    const isSpace = node.ownerScope.startsWith('space:');
+                    const scopeTypeLabel = isSpace ? t('byoScopeSpace') : t('byoScopeUser');
                     const scopeTarget = node.ownerScope.slice(node.ownerScope.indexOf(':') + 1);
 
                     return (

@@ -1,57 +1,66 @@
-# SidelineOS-storage-s3 (`v0.3.0`)
+<p align="center">
+  <img src="docs/assets/sidelineos-logo.svg" alt="SidelineOS Logo" width="140" />
+</p>
 
-Reines **S3-Storage-Driver-Plugin** (`storage-s3`, `driverId: 's3'`) für **SidelineOS-Core `>= 0.2.0`** und das zentrale Basis-Plugin **`SidelineOS-storage`** (`@sidelineos/plugin-sdk` `2.0`).
+# SidelineOS – S3 Storage Driver (`storage-s3`)
 
-Kapselt die gesamte S3-kompatible Anbindung (`@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`) vollständig außerhalb des Cores und stellt sie über das offizielle `StorageDriverAdapter`-Interface (`storage:driver`) inklusive **BYO-Self-Service** bereit.
+> Teil des **[SidelineOS-Ökosystems](https://github.com/moritztw/SidelineOS)** · Kategorie: **`core`** · SDK: **`v3.0`**
 
-## Funktionsumfang
+Reines S3-Storage-Driver-Plugin (`driverId: "s3"`) für **SidelineOS-Core `>= 0.3.0`** und das Basis-Plugin **`SidelineOS-storage`**. Es bindet AWS S3, Cloudflare R2, Hetzner Object Storage, MinIO und Garage über das offizielle `StorageDriverAdapter`-Interface an – inklusive direkter Presigned/Multipart-Transfers und mandantenisoliertem Multi-Pool BYO-Self-Service.
 
-- **Multi-Provider & Multi-Node S3-Driver (`driverId: 's3'`):** Unterstützt **AWS S3**, **Cloudflare R2**, **MinIO** und **Garage** mit eigenem `Map<string, S3Client>`-Cache pro `nodeId` und sofortiger Invalidierung bei Konfigurationsänderungen.
-- **Vollständiger `StorageDriverAdapter`:** Implementiert alle Pflicht-Datenhandling-Methoden (`listNodes`, `healthCheck`, `statObject`, `listObjects`, `readObjectStream`, `writeObjectStream`, `deleteObject`) sowie alle Direkt-Transfer-Operationen (`presignUpload`, `presignDownload`, Multipart-Uploads) inkl. `s3:`-Präfix-Normalisierung (`s3:<nodeId>`).
-- **BYO-Storage Self-Service (`supportsSelfService: true`):**
-  - Stellt ein deklaratives `configSchema` für den Self-Service-Assistenten in `SidelineOS-storage` bereit (`endpoint`, `region`, `bucket`, `accessKeyId`, `secretAccessKey`, `forcePathStyle`).
-  - `testScopedNodeConfig`: Prüft `HeadBucket`, `ListObjectsV2 (MaxKeys=1)` sowie einen Schreib-/Lese-/Lösch-Probe-Zyklus unter `clubs/<id>/.sidelineos-probe-*` bzw. `users/<uuid>/.sidelineos-probe-*` inkl. garantiertem Aufräumen.
-  - `upsertScopedNode` & `deleteScopedNode`: Isoliert mandanten- und benutzereigene Nodes streng über `owner_scope` (`system`, `club:<id>`, `user:<uuid>`), vergibt automatisch kollisionsfreie IDs (`byo-<12-hex>`) und verhindert Fremdzugriffe sowie Sysadmin-Mutationen (`403`).
-  - **Admin-Ansicht:** Im Panel `/admin/system/storage-nodes` werden System-Nodes regulär verwaltet und mandanteneigene BYO-Nodes getrennt als reine Leseansicht angezeigt.
-- **Sicherheit:** AES-256-GCM-Verschlüsselung (`access_key_enc`, `secret_key_enc`) über `STORAGE_ENCRYPTION_KEY` / `SESSION_SECRET` (HKDF-SHA256) sowie strenger **DNS-SSRF-Schutz** für BYO-Endpoints (HTTPS-Pflicht; blockiert Loopback, RFC-1918, Link-Local/Cloud-Metadaten, CGNAT und IPv6-ULA auch nach DNS-Auflösung). Für lokale Dev-Umgebungen existiert optional `ALLOW_INSECURE_BYO_ENDPOINTS=true`.
-- **Klare Zuständigkeitstrennung:** Vereins-Quotas, Standard-Limits, Verbrauchsabgleiche, Cross-Driver-Migrationen und zentrale Cleanup-Retries liegen im Basis-Plugin **`SidelineOS-storage`** (`/admin/system/storage-quotas`). Eventuelle Alt-Einträge aus `v1.x` in `plugin_storage_s3.cleanup_queue` können im Panel kontrolliert geleert werden.
+---
 
-## Installation in SidelineOS-Core
+## Zielgruppen
 
-### Option A: Automatisches Bootstrapping (zusammen mit `SidelineOS-storage`)
+- **Trainer & Spieler:** Nahtlose, schnelle Medien-Uploads und -Downloads direkt über S3-kompatible Speicher sowie optionale Anbindung eigener persönlicher Buckets (`user:<uuid>`).
+- **Space- & Vereins-Admins:** Eigene S3-/R2-/Hetzner-Buckets (auch mehrere Pools parallel, z. B. Hot + Archiv) per Self-Service direkt in `SidelineOS-storage` verbinden (`space:<spaceId>`).
+- **System-Admins / Entwickler:** Zentrale Verwaltung verschlüsselter System-S3-Nodes (`/admin/system/storage-nodes`), strenger DNS-SSRF-Schutz, AES-256-GCM-Verschlüsselung und sauber entkoppelte Driver-Schnittstelle.
 
-```env
-CORE_BOOTSTRAP_PLUGINS=https://github.com/moritztw/SidelineOS-storage/releases/latest/download/storage.tar.gz,https://github.com/moritztw/SidelineOS-storage-s3/releases/latest/download/storage-s3.tar.gz
-```
+## Abhängigkeiten & Schnittstellen
 
-### Option B: Manuelle Installation im Notfall-Admin
+### Abhängigkeiten
+| Abhängigkeit | Version / Typ | Pflicht | Beschreibung |
+|---|---|---|---|
+| `SidelineOS-core` | `>= 0.3.0` | Ja | Basis-Laufzeit, Unified Space Model & Plugin-Sandbox |
+| `@sidelineos/plugin-sdk` | `^3.0.0` | Ja | SDK-v3.0-Vertrag (`StorageDriverAdapter` & BYO-Hooks) |
+| `SidelineOS-storage` | `>= 0.3.0` | Ja | Zentrales Storage-Routing, Quotas, Objekt-Registry & Self-Service-UI |
 
-1. Release bauen und paketieren:
-   ```bash
-   npm install
-   npm run pack:plugin
-   ```
-2. `build-release/storage-s3.tar.gz` unter `/admin/system/recovery` hochladen (oder Release-URL angeben).
-3. Privilegierte Capability freigeben:
-   - `storage:driver`
+### Bereitgestellte Endpunkte & Erweiterungspunkte (Ausgehend)
+| Typ | Pfad / Slot / URI | Beschreibung |
+|---|---|---|
+| Storage-Driver | `driverId: "s3"` (`storage:driver`) | Datenhandling, Presigned URLs, Multipart & Multi-Pool BYO Self-Service (`testScopedNodeConfig`, `upsertScopedNode`, `deleteScopedNode`) |
+| API (`system`) | `/api/v3/plugins/storage-s3/system/*` | System-Node-CRUD, Health-Check, Status & Legacy-Cleanup-Drain |
+| Settings-Panel (`system`) | `/admin/system/storage-nodes` | System-S3-Node-Verwaltung & schreibgeschützte BYO-Übersicht |
 
-## Upgrade-Hinweis (`v0.2.x / v2.0.0 → v0.3.0`)
+### Genutzte Core- & Plugin-Schnittstellen (Eingehend)
+| Capability / Hook | Pflicht | Zweck |
+|---|---|---|
+| `db:plugin-schema` | Ja | Eigenes Schema `plugin_storage_s3` (`storage_nodes`, Migrationen `001`–`004`) |
+| `ui:system-panel` | Ja | Registrierung des System-Admin-Panels `storage-nodes` |
+| `storage:driver` *(privilegiert)* | Ja | Freigabe des S3-Drivers in der Multi-Driver-Registry des Cores |
 
-1. **`SidelineOS-core` aktualisieren** (mit SDK-v2.0-Erweiterung für BYO-Storage `supportsSelfService`, `configSchema`, `ownerScope` und `testScopedNodeConfig` / `upsertScopedNode` / `deleteScopedNode`).
-2. **`SidelineOS-storage-s3` auf `v0.3.0` aktualisieren:** Die neue Migration `003_storage_s3_byo_owner_scope.sql` erweitert `plugin_storage_s3.storage_nodes` abwärtskompatibel um `owner_scope TEXT NOT NULL DEFAULT 'system'`. Alle bestehenden System-Nodes bleiben unverändert erhalten.
-
-## Entwicklung & Tests
+## Schnellstart
 
 ```bash
 npm install
-npm run dev          # Lokale S3-Node-Workbench & Driver-Testkonsole (Port 3000)
-npm run lint         # TypeScript-Prüfung (tsc --noEmit)
-npm test             # Plugin-Build + vollständige Node-Testsuite
-npm run pack:plugin  # Erzeugt build-release/storage-s3.tar.gz + .sha256
+npm run lint
+npm test
+npm run pack:plugin
 ```
 
-## Datenbankschema (`plugin_storage_s3`)
+## Dokumentation
 
-- `001_storage_s3_schema.sql` — `storage_nodes` (S3-Node-Konfigurationen), `cleanup_queue` (Legacy-Drain aus v1.x), `storage_job_runs` (Legacy-Historie).
-- `002_storage_quota_policies.sql` — Legacy-Schema aus v1.x (für nahtlose Upgrades beibehalten).
-- `003_storage_s3_byo_owner_scope.sql` — Ergänzt `owner_scope` (`system` | `club:<id>` | `user:<uuid>`), Scoped-Indizes und System-gebundenen `is_default`-Index für BYO-Self-Service.
+Die vollständige Dokumentation liegt direkt in diesem Repository unter [`docs/`](docs/):
+
+1. [01 – Überblick](docs/01-ueberblick.md)
+2. [02 – Nutzer Dokumentation](docs/02-nutzer-dokumentation.md)
+3. [03 – Administration](docs/03-administration.md)
+4. [04 – Entwicklung](docs/04-entwicklung.md)
+
+## Transparenzhinweis zur Entwicklung
+
+Dieses Repository wurde maßgeblich mit Unterstützung von KI-Werkzeugen entworfen und entwickelt. Der Quellcode wurde bisher nicht vollständig manuell Zeile für Zeile durch Menschen auditiert. Bitte prüfe sicherheitskritische Konfigurationen vor dem produktiven Einsatz und melde Fehler oder Sicherheitslücken gerne als GitHub Issue.
+
+## Lizenz
+
+Veröffentlicht unter der **GNU Affero General Public License v3.0 (AGPL-3.0)** – siehe [`LICENSE`](LICENSE).

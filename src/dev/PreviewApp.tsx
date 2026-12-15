@@ -77,8 +77,8 @@ function createInitialPreviewStore(): PreviewStore {
     {
       nodeId: 'byo-a1b2c3d4e5f6',
       qualifiedNodeId: 's3:byo-a1b2c3d4e5f6',
-      ownerScope: 'club:club-eagles',
-      label: 'Eagles Cloudflare R2 Bucket',
+      ownerScope: 'space:space-eagles',
+      label: 'Eagles Cloudflare R2 (Hot)',
       endpoint: 'https://eagles-media.r2.cloudflarestorage.com',
       region: 'auto',
       bucket: 'eagles-sideline-media',
@@ -88,6 +88,21 @@ function createInitialPreviewStore(): PreviewStore {
       isDefault: false,
       status: 'ACTIVE',
       createdAt: new Date(now - 4 * 86_400_000).toISOString(),
+    },
+    {
+      nodeId: 'byo-c7d8e9f01234',
+      qualifiedNodeId: 's3:byo-c7d8e9f01234',
+      ownerScope: 'space:space-eagles',
+      label: 'Eagles Hetzner S3 (Archiv)',
+      endpoint: 'https://fsn1.your-objectstorage.com',
+      region: 'fsn1',
+      bucket: 'eagles-cold-archive',
+      accessKeyMasked: 'HTZN••••8a',
+      hasSecretKey: true,
+      forcePathStyle: true,
+      isDefault: false,
+      status: 'ACTIVE',
+      createdAt: new Date(now - 3 * 86_400_000).toISOString(),
     },
     {
       nodeId: 'byo-998877665544',
@@ -111,7 +126,7 @@ function createInitialPreviewStore(): PreviewStore {
     {
       id: '104',
       nodeId: 'minio-legacy',
-      objectKey: 'clubs/club-eagles/teams/seniors/video/legacy-v1-tmp.mp4',
+      objectKey: 'spaces/space-eagles/video/legacy-v1-tmp.mp4',
       attempts: 1,
       lastError: 'Altbestand aus v1.x — bereit zum Leeren',
       nextRetryAt: new Date(now - 120_000).toISOString(),
@@ -186,7 +201,7 @@ export function PreviewApp() {
           draining: systemNodes.filter((n) => n.status === 'DRAINING').length,
           readonly: systemNodes.filter((n) => n.status === 'READONLY').length,
           byoTotal: byoNodes.length,
-          byoClub: byoNodes.filter((n) => n.ownerScope.startsWith('club:')).length,
+          byoSpace: byoNodes.filter((n) => n.ownerScope.startsWith('space:')).length,
           byoUser: byoNodes.filter((n) => n.ownerScope.startsWith('user:')).length,
         },
         defaultNodeId: systemNodes.find((n) => n.isDefault)?.nodeId ?? null,
@@ -592,8 +607,7 @@ export function PreviewApp() {
             <SettingsPanel
               panelId="storage-nodes"
               target="system"
-              club={null}
-              team={null}
+              space={null}
               user={DEMO_SYSADMIN}
               locale={locale}
               apiFetch={apiFetch}

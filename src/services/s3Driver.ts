@@ -188,9 +188,9 @@ function formatByoProbeError(err: unknown, secretsToRedact: string[]): string {
 }
 
 /**
- * Erzeugt den offiziellen SDK-v2.0-`StorageDriverAdapter` (`driverId: 's3'`) für
+ * Erzeugt den offiziellen SDK-v3.0-`StorageDriverAdapter` (`driverId: 's3'`) für
  * `SidelineOS-storage` und `SidelineOS-core` (`storage:driver`), inklusive
- * Self-Service-BYO-Unterstützung (`supportsSelfService: true`).
+ * Multi-Pool Self-Service-BYO-Unterstützung (`supportsSelfService: true`).
  */
 export function createS3StorageDriver(
   providerManager: S3StorageProviderManager,

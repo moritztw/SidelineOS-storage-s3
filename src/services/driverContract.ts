@@ -1,6 +1,6 @@
 /**
  * Re-Export der offiziellen `StorageDriverAdapter`- und BYO-Typen aus `@sidelineos/plugin-sdk`
- * (SDK 2.0 inkl. Self-Service BYO-Storage gemäß `byo-storage-handshake.md`).
+ * (SDK 3.0 inkl. Unified Space Model & Self-Service BYO-Storage).
  */
 export type {
   ByoOwnerScope,

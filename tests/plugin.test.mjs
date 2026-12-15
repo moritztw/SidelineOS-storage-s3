@@ -14,7 +14,7 @@ const PUBLIC_DNS_LOOKUP = async () => [{ address: '203.0.113.10', family: 4 }];
 
 /**
  * In-Memory-Simulation für `PluginDbScope` (Schema `plugin_storage_s3`),
- * deckt `storage_nodes` (inkl. `owner_scope` aus Migration 003) und Legacy-`cleanup_queue` ab.
+ * deckt `storage_nodes` (inkl. `owner_scope` aus Migration 003/004) und Legacy-`cleanup_queue` ab.
  */
 function createMockPluginDb() {
   const nodes = new Map();
@@ -430,23 +430,25 @@ function createSysadminCtx(db, overrides = {}) {
       erstelltAm: new Date().toISOString(),
     },
     locale: 'de',
-    club: null,
-    team: null,
+    activeScope: { type: 'user' },
+    space: null,
+    spaceBreadcrumbs: [],
+    effectiveRole: null,
     isReadOnly: false,
-    clubRolle: null,
-    effektiveTeamRolle: null,
-    userGroups: [],
+    userTags: [],
+    memberSpaces: [],
     hasPermission: () => true,
     hasApprovedCapability: (cap) => approvedCaps.has(cap),
   };
 }
 
-test('Manifest v0.3.0 & gebaute Bundles exportieren S3-Driver mit BYO Self-Service & configSchema', async () => {
+test('Manifest v0.3.0 (SDK 3.0) & gebaute Bundles exportieren S3-Driver mit BYO Self-Service & 4 Migrationen', async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(ROOT_DIR, 'plugin.json'), 'utf8'));
   assert.equal(manifest.id, 'storage-s3');
   assert.equal(manifest.version, '0.3.0');
-  assert.equal(manifest.sdkVersion, '2.0');
-  assert.equal(manifest.minCoreVersion, '0.2.0');
+  assert.equal(manifest.sdkVersion, '3.0');
+  assert.equal(manifest.minCoreVersion, '0.3.0');
+  assert.equal(manifest.catalogCategory, 'core');
   assert.equal(manifest.icon, 'hard-drive');
   assert.equal(manifest.navigation.surface, 'system');
   assert.deepEqual(manifest.navigation.scopes, ['global']);
@@ -481,11 +483,15 @@ test('Manifest v0.3.0 & gebaute Bundles exportieren S3-Driver mit BYO Self-Servi
   assert.equal(secretField.secret, true);
   assert.equal(secretField.required, true);
 
-  // Alle 3 Migrationen inkl. 003_storage_s3_byo_owner_scope.sql registriert
-  assert.equal(backend.migrations.length, 3);
+  // Alle 4 Migrationen inkl. 004_storage_s3_space_owner_scope.sql registriert
+  assert.equal(backend.migrations.length, 4);
   assert.equal(backend.migrations[0].name, '001_storage_s3_schema.sql');
   assert.equal(backend.migrations[1].name, '002_storage_quota_policies.sql');
   assert.equal(backend.migrations[2].name, '003_storage_s3_byo_owner_scope.sql');
+  assert.equal(backend.migrations[3].name, '004_storage_s3_space_owner_scope.sql');
+  assert.match(backend.migrations[3].sql, /UPDATE storage_nodes/i);
+  assert.match(backend.migrations[3].sql, /club:%/);
+  assert.match(backend.migrations[3].sql, /'space:'/);
 
   const clientCss = await fs.readFile(path.join(ROOT_DIR, 'dist/client.css'), 'utf8');
   assert.ok(clientCss.length > 100);
@@ -565,7 +571,7 @@ test('Node-CRUD verschlüsselt Zugangsdaten per AES-256-GCM, blockiert SSRF und 
   assert.equal(storedRow.access_key_enc.includes('GK9f1234567890ab'), false);
   assert.equal(storedRow.secret_key_enc.includes('super-secret-value-xyz'), false);
 
-  // Status meldet v0.3.0, driverId = s3, supportsSelfService = true
+  // Status meldet v0.3.0, driverId = s3, supportsSelfService = true, byoSpace = 0
   const statusRes = await plugin.handleRequest(
     { method: 'GET', path: '/status', scope: 'system', params: {}, query: {}, body: undefined },
     ctx
@@ -577,6 +583,7 @@ test('Node-CRUD verschlüsselt Zugangsdaten per AES-256-GCM, blockiert SSRF und 
   assert.equal(statusRes.body.capabilities['storage:driver'], true);
   assert.equal(statusRes.body.nodeCounts.total, 1);
   assert.equal(statusRes.body.nodeCounts.byoTotal, 0);
+  assert.equal(statusRes.body.nodeCounts.byoSpace, 0);
 
   // Nicht-Sysadmin wird mit 403 abgewiesen
   const nonAdminCtx = createSysadminCtx(db, { istSysadmin: false });
@@ -600,6 +607,59 @@ test('Node-CRUD verschlüsselt Zugangsdaten per AES-256-GCM, blockiert SSRF und 
     );
     assert.equal(res.status, 404, `${method} ${removedPath} muss 404 zurückgeben`);
   }
+});
+
+test('BYO ownerScope Clean Cut: club:<id> wird strikt abgelehnt (nur space:<id> und user:<uuid>)', async () => {
+  const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
+  const db = createMockPluginDb();
+  const s3 = createMockS3Environment();
+  s3.ensureBucket('legacy-club-bucket');
+
+  const plugin = serverMod.createStorageS3BackendPlugin({
+    env: TEST_ENV,
+    clientFactory: s3.clientFactory,
+    presignFn: s3.presignFn,
+    dnsLookup: PUBLIC_DNS_LOOKUP,
+  });
+  plugin.providerManager.bindDbScope(db);
+
+  const testClub = await plugin.storageDriver.testScopedNodeConfig({
+    ownerScope: 'club:club-eagles',
+    config: {
+      endpoint: 'https://eagles.r2.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'legacy-club-bucket',
+      accessKeyId: 'KEY123456',
+      secretAccessKey: 'SEC123456',
+    },
+  });
+  assert.equal(testClub.ok, false);
+  assert.match(testClub.nachricht, /space:<id>/);
+
+  await assert.rejects(
+    () =>
+      plugin.storageDriver.upsertScopedNode({
+        ownerScope: 'club:club-eagles',
+        label: 'Legacy Club Scope',
+        config: {
+          endpoint: 'https://eagles.r2.cloudflarestorage.com',
+          region: 'auto',
+          bucket: 'legacy-club-bucket',
+          accessKeyId: 'KEY123456',
+          secretAccessKey: 'SEC123456',
+        },
+      }),
+    (err) => err?.code === 'INVALID_OWNER_SCOPE' && err?.statusCode === 400
+  );
+
+  await assert.rejects(
+    () =>
+      plugin.storageDriver.deleteScopedNode({
+        ownerScope: 'club:club-eagles',
+        nodeId: 'byo-1234567890ab',
+      }),
+    (err) => err?.code === 'INVALID_OWNER_SCOPE' && err?.statusCode === 400
+  );
 });
 
 test('BYO SSRF-Guard blockiert HTTP, private IPv4/IPv6-Netze und DNS-Rebinding auf private IPs', async () => {
@@ -642,7 +702,7 @@ test('BYO SSRF-Guard blockiert HTTP, private IPv4/IPv6-Netze und DNS-Rebinding a
 
   for (const endpoint of blockedEndpoints) {
     const testResult = await plugin.storageDriver.testScopedNodeConfig({
-      ownerScope: 'club:club-eagles',
+      ownerScope: 'space:space-eagles',
       config: {
         endpoint,
         region: 'auto',
@@ -656,7 +716,7 @@ test('BYO SSRF-Guard blockiert HTTP, private IPv4/IPv6-Netze und DNS-Rebinding a
     await assert.rejects(
       () =>
         plugin.storageDriver.upsertScopedNode({
-          ownerScope: 'club:club-eagles',
+          ownerScope: 'space:space-eagles',
           label: 'Blocked BYO',
           config: {
             endpoint,
@@ -671,7 +731,7 @@ test('BYO SSRF-Guard blockiert HTTP, private IPv4/IPv6-Netze und DNS-Rebinding a
   }
 });
 
-test('BYO testScopedNodeConfig prüft Lesen/Schreiben/Löschen inkl. Probe-Cleanup & Secret-Redaction', async () => {
+test('BYO testScopedNodeConfig prüft Lesen/Schreiben/Löschen unter spaces/<id>/ & users/<uuid>/ inkl. Probe-Cleanup & Secret-Redaction', async () => {
   const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
   const db = createMockPluginDb();
   const s3 = createMockS3Environment();
@@ -685,9 +745,9 @@ test('BYO testScopedNodeConfig prüft Lesen/Schreiben/Löschen inkl. Probe-Clean
   });
   plugin.providerManager.bindDbScope(db);
 
-  // 1. Club-Scope Probe
-  const clubRes = await plugin.storageDriver.testScopedNodeConfig({
-    ownerScope: 'club:club-eagles',
+  // 1. Space-Scope Probe (kanonischer Präfix spaces/<spaceId>/)
+  const spaceRes = await plugin.storageDriver.testScopedNodeConfig({
+    ownerScope: 'space:space-eagles',
     config: {
       endpoint: 'https://eagles.r2.cloudflarestorage.com',
       region: 'auto',
@@ -697,15 +757,15 @@ test('BYO testScopedNodeConfig prüft Lesen/Schreiben/Löschen inkl. Probe-Clean
       forcePathStyle: true,
     },
   });
-  assert.equal(clubRes.ok, true);
-  assert.match(clubRes.nachricht, /Lesen, Schreiben & Löschen verifiziert/);
+  assert.equal(spaceRes.ok, true);
+  assert.match(spaceRes.nachricht, /Lesen, Schreiben & Löschen verifiziert/);
 
   const putCmd = s3.commandLog.find((c) => c.name === 'PutObjectCommand');
   assert.ok(putCmd);
-  assert.match(putCmd.key, /^clubs\/club-eagles\/\.sidelineos-probe-[a-f0-9]{12}$/);
+  assert.match(putCmd.key, /^spaces\/space-eagles\/\.sidelineos-probe-[a-f0-9]{12}$/);
   assert.equal(s3.buckets.get('eagles-r2-bucket').size, 0, 'Probe-Objekt muss restlos gelöscht sein');
 
-  // 2. User-Scope Probe
+  // 2. User-Scope Probe (users/<uuid>/)
   s3.commandLog.length = 0;
   const userRes = await plugin.storageDriver.testScopedNodeConfig({
     ownerScope: 'user:usr-coach-01',
@@ -729,7 +789,7 @@ test('BYO testScopedNodeConfig prüft Lesen/Schreiben/Löschen inkl. Probe-Clean
     }
   });
   const redactedRes = await plugin.storageDriver.testScopedNodeConfig({
-    ownerScope: 'club:club-eagles',
+    ownerScope: 'space:space-eagles',
     config: {
       endpoint: 'https://eagles.r2.cloudflarestorage.com',
       region: 'auto',
@@ -744,12 +804,13 @@ test('BYO testScopedNodeConfig prüft Lesen/Schreiben/Löschen inkl. Probe-Clean
   assert.ok(redactedRes.nachricht.includes('••••'));
 });
 
-test('BYO upsertScopedNode, deleteScopedNode, strikte Scope-Isolation & Sysadmin-Schutz', async () => {
+test('BYO Multi-Pool (mehrere Nodes pro Scope), Scope-Isolation & Sysadmin-Schutz', async () => {
   const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
   const db = createMockPluginDb();
   const s3 = createMockS3Environment();
   s3.ensureBucket('system-main');
-  s3.ensureBucket('eagles-byo');
+  s3.ensureBucket('eagles-byo-hot');
+  s3.ensureBucket('eagles-byo-archive');
 
   const plugin = serverMod.createStorageS3BackendPlugin({
     env: TEST_ENV,
@@ -781,71 +842,90 @@ test('BYO upsertScopedNode, deleteScopedNode, strikte Scope-Isolation & Sysadmin
     sysCtx
   );
 
-  // 1. Club legt eigenen BYO-Node mit automatisch generierter ID an
-  const createdByo = await plugin.storageDriver.upsertScopedNode({
-    ownerScope: 'club:club-eagles',
-    label: 'Eagles R2 Bucket',
+  // 1. Space legt ZWEI eigene BYO-Nodes (Hot R2 + Cold Hetzner Archiv) an
+  const hotByo = await plugin.storageDriver.upsertScopedNode({
+    ownerScope: 'space:space-eagles',
+    label: 'Eagles R2 Hot Pool',
     config: {
       endpoint: 'https://eagles.r2.cloudflarestorage.com',
       region: 'auto',
-      bucket: 'eagles-byo',
+      bucket: 'eagles-byo-hot',
       accessKeyId: 'EAGLESACCESS1234',
       secretAccessKey: 'EAGLESSECRET1234',
       forcePathStyle: true,
     },
   });
-  assert.match(createdByo.nodeId, /^byo-[a-f0-9]{12}$/);
-  assert.equal(createdByo.qualifiedNodeId, `s3:${createdByo.nodeId}`);
-  assert.equal(createdByo.ownerScope, 'club:club-eagles');
-  assert.equal(createdByo.isDefault, false);
+  const archiveByo = await plugin.storageDriver.upsertScopedNode({
+    ownerScope: 'space:space-eagles',
+    label: 'Eagles Hetzner Cold Archive',
+    config: {
+      endpoint: 'https://fsn1.your-objectstorage.com',
+      region: 'fsn1',
+      bucket: 'eagles-byo-archive',
+      accessKeyId: 'HETZNERACCESS5678',
+      secretAccessKey: 'HETZNERSECRET5678',
+      forcePathStyle: true,
+    },
+  });
+
+  assert.match(hotByo.nodeId, /^byo-[a-f0-9]{12}$/);
+  assert.match(archiveByo.nodeId, /^byo-[a-f0-9]{12}$/);
+  assert.notEqual(hotByo.nodeId, archiveByo.nodeId);
+  assert.equal(hotByo.qualifiedNodeId, `s3:${hotByo.nodeId}`);
+  assert.equal(hotByo.ownerScope, 'space:space-eagles');
+  assert.equal(archiveByo.ownerScope, 'space:space-eagles');
+  assert.equal(hotByo.isDefault, false);
 
   // Verschlüsselt gespeichert
-  const rawByoRow = db._nodes.get(createdByo.nodeId);
-  assert.equal(rawByoRow.owner_scope, 'club:club-eagles');
+  const rawByoRow = db._nodes.get(hotByo.nodeId);
+  assert.equal(rawByoRow.owner_scope, 'space:space-eagles');
   assert.ok(rawByoRow.access_key_enc.startsWith('v1:'));
   assert.ok(rawByoRow.secret_key_enc.startsWith('v1:'));
   assert.equal(rawByoRow.secret_key_enc.includes('EAGLESSECRET1234'), false);
 
-  // listNodes() liefert System- und BYO-Nodes inkl. ownerScope
+  // listNodes() liefert System-Node + beide BYO-Nodes desselben Spaces
   const allDriverNodes = await plugin.storageDriver.listNodes();
-  assert.equal(allDriverNodes.length, 2);
+  assert.equal(allDriverNodes.length, 3);
   assert.equal(allDriverNodes[0].ownerScope, 'system');
-  assert.equal(allDriverNodes[1].ownerScope, 'club:club-eagles');
+  assert.equal(
+    allDriverNodes.filter((n) => n.ownerScope === 'space:space-eagles').length,
+    2
+  );
 
-  // Client für BYO-Node aufwärmen (reguläre Driver-Operation funktioniert mit s3:byo-...)
-  const byoHealth = await plugin.storageDriver.healthCheck(createdByo.qualifiedNodeId);
+  // Client für BYO-Node aufwärmen
+  const byoHealth = await plugin.storageDriver.healthCheck(hotByo.qualifiedNodeId);
   assert.equal(byoHealth.ok, true);
-  assert.ok(plugin.providerManager.getCachedClientNodeIds().includes(createdByo.nodeId));
+  assert.ok(plugin.providerManager.getCachedClientNodeIds().includes(hotByo.nodeId));
 
   // 2. Owner aktualisiert BYO-Node ohne neue Secrets -> bestehende Secrets bleiben erhalten & Cache invalidiert
   const originalSecretEnc = rawByoRow.secret_key_enc;
   const updatedByo = await plugin.storageDriver.upsertScopedNode({
-    ownerScope: 'club:club-eagles',
-    nodeId: createdByo.qualifiedNodeId,
-    label: 'Eagles R2 Bucket Renamed',
+    ownerScope: 'space:space-eagles',
+    nodeId: hotByo.qualifiedNodeId,
+    label: 'Eagles R2 Hot Pool Renamed',
     config: {
       endpoint: 'https://eagles.r2.cloudflarestorage.com',
       region: 'weur',
-      bucket: 'eagles-byo',
+      bucket: 'eagles-byo-hot',
       forcePathStyle: true,
     },
   });
-  assert.equal(updatedByo.label, 'Eagles R2 Bucket Renamed');
+  assert.equal(updatedByo.label, 'Eagles R2 Hot Pool Renamed');
   assert.equal(updatedByo.region, 'weur');
-  assert.equal(db._nodes.get(createdByo.nodeId).secret_key_enc, originalSecretEnc);
-  assert.equal(plugin.providerManager.getCachedClientNodeIds().includes(createdByo.nodeId), false);
+  assert.equal(db._nodes.get(hotByo.nodeId).secret_key_enc, originalSecretEnc);
+  assert.equal(plugin.providerManager.getCachedClientNodeIds().includes(hotByo.nodeId), false);
 
   // 3. Fremder Scope darf BYO-Node weder überschreiben noch löschen (403 BYO_NODE_SCOPE_MISMATCH)
   await assert.rejects(
     () =>
       plugin.storageDriver.upsertScopedNode({
-        ownerScope: 'club:club-sharks',
-        nodeId: createdByo.nodeId,
+        ownerScope: 'space:space-sharks',
+        nodeId: hotByo.nodeId,
         label: 'Hijack Attempt',
         config: {
           endpoint: 'https://sharks.r2.cloudflarestorage.com',
           region: 'auto',
-          bucket: 'eagles-byo',
+          bucket: 'eagles-byo-hot',
           accessKeyId: 'SHARKKEY1234',
           secretAccessKey: 'SHARKSEC1234',
         },
@@ -857,7 +937,7 @@ test('BYO upsertScopedNode, deleteScopedNode, strikte Scope-Isolation & Sysadmin
     () =>
       plugin.storageDriver.deleteScopedNode({
         ownerScope: 'user:usr-attacker',
-        nodeId: createdByo.nodeId,
+        nodeId: hotByo.nodeId,
       }),
     (err) => err?.code === 'BYO_NODE_SCOPE_MISMATCH' && err?.statusCode === 403
   );
@@ -866,7 +946,7 @@ test('BYO upsertScopedNode, deleteScopedNode, strikte Scope-Isolation & Sysadmin
   const putByo = await plugin.handleRequest(
     {
       method: 'PUT',
-      path: `/nodes/${createdByo.nodeId}`,
+      path: `/nodes/${hotByo.nodeId}`,
       scope: 'system',
       params: {},
       query: {},
@@ -874,7 +954,7 @@ test('BYO upsertScopedNode, deleteScopedNode, strikte Scope-Isolation & Sysadmin
         label: 'Sysadmin Overwrite',
         endpoint: 'https://eagles.r2.cloudflarestorage.com',
         region: 'auto',
-        bucket: 'eagles-byo',
+        bucket: 'eagles-byo-hot',
       },
     },
     sysCtx
@@ -885,7 +965,7 @@ test('BYO upsertScopedNode, deleteScopedNode, strikte Scope-Isolation & Sysadmin
   const defaultByo = await plugin.handleRequest(
     {
       method: 'POST',
-      path: `/nodes/${createdByo.nodeId}/default`,
+      path: `/nodes/${hotByo.nodeId}/default`,
       scope: 'system',
       params: {},
       query: {},
@@ -899,7 +979,7 @@ test('BYO upsertScopedNode, deleteScopedNode, strikte Scope-Isolation & Sysadmin
   const delByoAsAdmin = await plugin.handleRequest(
     {
       method: 'DELETE',
-      path: `/nodes/${createdByo.nodeId}`,
+      path: `/nodes/${hotByo.nodeId}`,
       scope: 'system',
       params: {},
       query: {},
@@ -910,22 +990,23 @@ test('BYO upsertScopedNode, deleteScopedNode, strikte Scope-Isolation & Sysadmin
   assert.equal(delByoAsAdmin.status, 403);
   assert.equal(delByoAsAdmin.body.code, 'BYO_NODE_MANAGED_BY_OWNER');
 
-  // Status zählt System-Nodes und BYO-Nodes sauber getrennt
+  // Status zählt System-Nodes und BYO-Space-Nodes sauber getrennt
   const statusRes = await plugin.handleRequest(
     { method: 'GET', path: '/status', scope: 'system', params: {}, query: {}, body: undefined },
     sysCtx
   );
   assert.equal(statusRes.body.nodeCounts.total, 1);
-  assert.equal(statusRes.body.nodeCounts.byoTotal, 1);
-  assert.equal(statusRes.body.nodeCounts.byoClub, 1);
+  assert.equal(statusRes.body.nodeCounts.byoTotal, 2);
+  assert.equal(statusRes.body.nodeCounts.byoSpace, 2);
   assert.equal(statusRes.body.nodeCounts.byoUser, 0);
 
-  // 5. Rechtmäßiger Besitzer löscht eigenen BYO-Node
+  // 5. Rechtmäßiger Besitzer löscht einen BYO-Node; der zweite Pool des Spaces bleibt unberührt
   await plugin.storageDriver.deleteScopedNode({
-    ownerScope: 'club:club-eagles',
-    nodeId: createdByo.qualifiedNodeId,
+    ownerScope: 'space:space-eagles',
+    nodeId: hotByo.qualifiedNodeId,
   });
-  assert.equal(db._nodes.has(createdByo.nodeId), false);
+  assert.equal(db._nodes.has(hotByo.nodeId), false);
+  assert.equal(db._nodes.has(archiveByo.nodeId), true);
 });
 
 test('StorageDriverAdapter (s3): alle Datenhandling-, Presign-, Multipart-Methoden & Client-Cache-Invalidierung', async () => {
@@ -977,7 +1058,7 @@ test('StorageDriverAdapter (s3): alle Datenhandling-, Presign-, Multipart-Method
   assert.equal(s3.createdClients.length, 1);
 
   // 2. writeObjectStream -> statObject -> listObjects -> readObjectStream
-  const key = 'clubs/club-eagles/video/clip.mp4';
+  const key = 'spaces/space-eagles/video/clip.mp4';
   const payload = new TextEncoder().encode('s3-driver-v3-payload');
   const written = await driver.writeObjectStream({
     nodeId: 's3:garage-eu-1',
@@ -995,7 +1076,7 @@ test('StorageDriverAdapter (s3): alle Datenhandling-, Presign-, Multipart-Method
 
   const listed = await driver.listObjects({
     nodeId: 's3:garage-eu-1',
-    prefix: 'clubs/club-eagles/',
+    prefix: 'spaces/space-eagles/',
   });
   assert.equal(listed.objects.length, 1);
   assert.equal(listed.objects[0].key, key);
@@ -1023,7 +1104,7 @@ test('StorageDriverAdapter (s3): alle Datenhandling-, Presign-, Multipart-Method
   // 4. Multipart-Zyklus
   const mp = await driver.initiateMultipartUpload({
     nodeId: 's3:garage-eu-1',
-    key: 'clubs/club-eagles/video/large.mp4',
+    key: 'spaces/space-eagles/video/large.mp4',
     contentType: 'video/mp4',
   });
   assert.ok(mp.uploadId);
@@ -1113,7 +1194,7 @@ test('Legacy-Cleanup-Queue (v1.x Altbestand) kann kontrolliert geleert werden', 
 
   db.seedLegacyCleanup({
     node_id: 'minio-legacy',
-    object_key: 'clubs/club-eagles/video/legacy.mp4',
+    object_key: 'spaces/space-eagles/video/legacy.mp4',
     last_error: 'v1.x leftover',
   });
 
@@ -1140,7 +1221,7 @@ test('Legacy-Cleanup-Queue (v1.x Altbestand) kann kontrolliert geleert werden', 
   assert.equal(drainRes.body.remaining, 0);
 });
 
-test('Packaging-Skript & GitHub-Release-Workflow erzeugen valides storage-s3.tar.gz (v0.3.0)', async () => {
+test('Packaging-Skript, GitHub-Release & Docs-as-Code-Standard (v0.3.0 / SDK 3.0)', async () => {
   const { packPlugin } = await import(path.join(ROOT_DIR, 'scripts/pack.mjs'));
   const result = await packPlugin();
   assert.equal(result.bundleName, 'storage-s3.tar.gz');
@@ -1155,11 +1236,15 @@ test('Packaging-Skript & GitHub-Release-Workflow erzeugen valides storage-s3.tar
   assert.ok(tarText.includes('migrations/001_storage_s3_schema.sql'));
   assert.ok(tarText.includes('migrations/002_storage_quota_policies.sql'));
   assert.ok(tarText.includes('migrations/003_storage_s3_byo_owner_scope.sql'));
+  assert.ok(tarText.includes('migrations/004_storage_s3_space_owner_scope.sql'));
 
   const packagedManifest = JSON.parse(
     await fs.readFile(path.join(ROOT_DIR, 'build-release/plugin.json'), 'utf8')
   );
   assert.equal(packagedManifest.version, '0.3.0');
+  assert.equal(packagedManifest.sdkVersion, '3.0');
+  assert.equal(packagedManifest.minCoreVersion, '0.3.0');
+  assert.equal(packagedManifest.catalogCategory, 'core');
   assert.deepEqual(packagedManifest.permissions, [
     'db:plugin-schema',
     'ui:system-panel',
@@ -1172,4 +1257,28 @@ test('Packaging-Skript & GitHub-Release-Workflow erzeugen valides storage-s3.tar
   );
   assert.match(workflow, /build-release\/storage-s3\.tar\.gz/);
   assert.match(workflow, /build-release\/plugin\.json/);
+
+  // Docs-as-Code Standard prüfen
+  const syncWorkflow = await fs.readFile(
+    path.join(ROOT_DIR, '.github/workflows/sync-docs.yml'),
+    'utf8'
+  );
+  assert.match(syncWorkflow, /DOC_SLUG:\s*storage-s3/);
+  assert.match(syncWorkflow, /TARGET_REPO:\s*moritztw\/SidelineOS/);
+
+  const logoSvg = await fs.readFile(path.join(ROOT_DIR, 'docs/assets/sidelineos-logo.svg'), 'utf8');
+  assert.match(logoSvg, /<svg /);
+
+  for (const [file, section] of [
+    ['01-ueberblick.md', 'ueberblick'],
+    ['02-nutzer-dokumentation.md', 'nutzer'],
+    ['03-administration.md', 'administration'],
+    ['04-entwicklung.md', 'entwicklung'],
+  ]) {
+    const content = await fs.readFile(path.join(ROOT_DIR, 'docs', file), 'utf8');
+    assert.ok(content.startsWith('---\n'), `${file} benötigt YAML-Frontmatter`);
+    assert.match(content, new RegExp(`section:\\s*${section}`));
+    assert.match(content, /pluginId:\s*"storage-s3"/);
+    assert.match(content, /category:\s*"core"/);
+  }
 });

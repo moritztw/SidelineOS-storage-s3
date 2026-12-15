@@ -223,12 +223,12 @@ export function normalizeEtag(etag: string | undefined): string {
   return (etag ?? '').replace(/^"+|"+$/g, '').trim().toLowerCase();
 }
 
-const BYO_OWNER_SCOPE_REGEX = /^(club|user):([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})$/;
+const BYO_OWNER_SCOPE_REGEX = /^(space|user):([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})$/;
 
-export function validateByoOwnerScope(raw: unknown): `club:${string}` | `user:${string}` {
+export function validateByoOwnerScope(raw: unknown): `space:${string}` | `user:${string}` {
   if (typeof raw !== 'string') {
     throw new StorageValidationError(
-      'ownerScope muss "club:<id>" oder "user:<uuid>" sein.',
+      'ownerScope muss "space:<id>" oder "user:<uuid>" sein.',
       'INVALID_OWNER_SCOPE'
     );
   }
@@ -236,20 +236,21 @@ export function validateByoOwnerScope(raw: unknown): `club:${string}` | `user:${
   const match = trimmed.match(BYO_OWNER_SCOPE_REGEX);
   if (!match || trimmed.includes('..')) {
     throw new StorageValidationError(
-      'Ungültiger ownerScope. Erlaubt sind ausschließlich "club:<id>" oder "user:<uuid>".',
+      'Ungültiger ownerScope. Erlaubt sind ausschließlich "space:<id>" oder "user:<uuid>".',
       'INVALID_OWNER_SCOPE'
     );
   }
-  return trimmed as `club:${string}` | `user:${string}`;
+  return trimmed as `space:${string}` | `user:${string}`;
 }
 
 /**
- * Erzeugt den mandantenisolierten Präfix für den BYO-Verbindungstest (Handshake §3.4).
+ * Erzeugt den kanonischen, mandantenisolierten Präfix für den BYO-Verbindungstest
+ * (SDK v3.0 Unified Space Model: `spaces/<spaceId>/` bzw. `users/<userUuid>/`).
  */
-export function buildByoProbePrefix(ownerScope: `club:${string}` | `user:${string}`): string {
+export function buildByoProbePrefix(ownerScope: `space:${string}` | `user:${string}`): string {
   const valid = validateByoOwnerScope(ownerScope);
-  if (valid.startsWith('club:')) {
-    return `clubs/${valid.slice(5)}/`;
+  if (valid.startsWith('space:')) {
+    return `spaces/${valid.slice(6)}/`;
   }
   return `users/${valid.slice(5)}/`;
 }

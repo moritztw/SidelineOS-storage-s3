@@ -1,0 +1,104 @@
+name: Dokumentation synchronisieren
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'docs/**'
+      - 'README.md'
+      - 'plugin.json'
+      - 'package.json'
+      - '.github/workflows/sync-docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TARGET_REPO: moritztw/SidelineOS
+  TARGET_BRANCH: main
+  DOC_SLUG: storage-s3
+
+jobs:
+  sync-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Quell-Repository auschecken
+        uses: actions/checkout@v4
+        with:
+          path: source
+
+      - name: Node.js 22 einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Export-Verzeichnis & meta.json erzeugen
+        run: |
+          mkdir -p staging/docs
+          if [ -f source/README.md ]; then
+            cp source/README.md staging/README.md
+          fi
+          if [ -d source/docs ]; then
+            rsync -a --exclude='handshakes/' --exclude='aistudio-handshakes/' source/docs/ staging/docs/
+          fi
+          node -e '
+            const fs = require("fs");
+            const slug = process.env.DOC_SLUG || "storage-s3";
+            const repo = process.env.GITHUB_REPOSITORY || "";
+            let meta = {
+              slug,
+              pluginId: slug,
+              name: slug,
+              description: "",
+              version: "0.0.0",
+              sdkVersion: "3.0",
+              catalogCategory: "core",
+              navigationSection: null,
+              repository: repo,
+              syncedAt: new Date().toISOString()
+            };
+            if (fs.existsSync("source/plugin.json")) {
+              const plugin = JSON.parse(fs.readFileSync("source/plugin.json", "utf8"));
+              meta.pluginId = plugin.id || slug;
+              meta.name = plugin.name || meta.name;
+              meta.description = plugin.kurzbeschreibung || plugin.description || "";
+              meta.version = plugin.version || meta.version;
+              meta.sdkVersion = plugin.sdkVersion || meta.sdkVersion;
+              meta.catalogCategory = plugin.catalogCategory || meta.catalogCategory;
+              meta.navigationSection = plugin.navigation?.section || null;
+            } else if (fs.existsSync("source/package.json")) {
+              const pkg = JSON.parse(fs.readFileSync("source/package.json", "utf8"));
+              meta.name = pkg.name || meta.name;
+              meta.description = pkg.description || "";
+              meta.version = pkg.version || meta.version;
+            }
+            fs.writeFileSync("staging/meta.json", JSON.stringify(meta, null, 2) + "\n", "utf8");
+          '
+
+      - name: Ziel-Repository (moritztw/SidelineOS) auschecken
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TARGET_REPO }}
+          ref: ${{ env.TARGET_BRANCH }}
+          token: ${{ secrets.DOCS_SYNC_TOKEN }}
+          path: target
+
+      - name: Dokumentation verlustfrei und ohne Geisterseiten spiegeln
+        run: |
+          mkdir -p "target/content/${DOC_SLUG}"
+          rsync -a --delete staging/ "target/content/${DOC_SLUG}/"
+
+      - name: Änderungen committen und pushen (falls vorhanden)
+        working-directory: target
+        run: |
+          git config user.name "sidelineos-docs-bot"
+          git config user.email "docs-bot@sidelineos.local"
+          git add "content/${DOC_SLUG}"
+          if git diff --staged --quiet; then
+            echo "Keine Dokumentations-Änderungen erkannt – kein Commit nötig."
+            exit 0
+          fi
+          git commit -m "docs(${DOC_SLUG}): Synchronisiere Dokumentation aus ${GITHUB_REPOSITORY}@${GITHUB_SHA::7}"
+          git push origin "${TARGET_BRANCH}"

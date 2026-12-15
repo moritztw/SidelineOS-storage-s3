@@ -124,7 +124,7 @@ export interface PluginStatusDTO {
     draining: number;
     readonly: number;
     byoTotal: number;
-    byoClub: number;
+    byoSpace: number;
     byoUser: number;
   };
   defaultNodeId: string | null;

@@ -9,6 +9,7 @@ import type {
 import sql001 from '../migrations/001_storage_s3_schema.sql';
 import sql002 from '../migrations/002_storage_quota_policies.sql';
 import sql003 from '../migrations/003_storage_s3_byo_owner_scope.sql';
+import sql004 from '../migrations/004_storage_s3_space_owner_scope.sql';
 import { manifest } from './manifest';
 import { detectEncryptionKeySource, type CryptoEnv } from './services/crypto';
 import { createS3StorageDriver } from './services/s3Driver';
@@ -121,7 +122,7 @@ export function createStorageS3BackendPlugin(
             draining: systemNodes.filter((n) => n.status === 'DRAINING').length,
             readonly: systemNodes.filter((n) => n.status === 'READONLY').length,
             byoTotal: byoNodes.length,
-            byoClub: byoNodes.filter((n) => n.ownerScope.startsWith('club:')).length,
+            byoSpace: byoNodes.filter((n) => n.ownerScope.startsWith('space:')).length,
             byoUser: byoNodes.filter((n) => n.ownerScope.startsWith('user:')).length,
           },
           defaultNodeId: systemNodes.find((n) => n.isDefault)?.nodeId ?? null,
@@ -224,6 +225,10 @@ export function createStorageS3BackendPlugin(
       {
         name: '003_storage_s3_byo_owner_scope.sql',
         sql: sql003,
+      },
+      {
+        name: '004_storage_s3_space_owner_scope.sql',
+        sql: sql004,
       },
     ],
     storageDriver,
